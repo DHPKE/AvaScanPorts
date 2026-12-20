@@ -1,0 +1,139 @@
+// Sidebar layout: groups of sections, each backed by a table from the engine.
+
+const icon = (d) => `<svg class="symbol" viewBox="0 0 24 24"><path d="${d}"/></svg>`;
+
+export const ICONS = {
+  overview: icon("M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z"),
+  hosts: icon("M3 5h18v11H3zM8 20h8M12 16v4"),
+  dante: icon("M4 12h2l2-6 4 12 3-9 2 3h3"),
+  nmos: icon("M12 3 3 8l9 5 9-5-9-5zM3 13l9 5 9-5"),
+  streams: icon("M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"),
+  ptp: icon("M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2"),
+  artnet: icon("M9 3h6l-1 6h-4zM12 9v3M6 21l6-9 6 9"),
+  sacn: icon("M12 4a8 8 0 1 0 0 16M12 8a4 4 0 1 0 0 8M16 12h5"),
+  universes: icon("M4 6h16M4 12h16M4 18h16M8 4v4M14 10v4M10 16v4"),
+  mdns: icon("M5 12a7 7 0 0 1 14 0M8.5 12a3.5 3.5 0 0 1 7 0M12 12v8"),
+  lldp: icon("M4 9h16v6H4zM7 12h.01M10 12h.01M13 12h.01M16 12h4"),
+  snmp: icon("M4 19V9M9 19V5M14 19v-7M19 19v-3"),
+  multicast: icon("M5 12h4M9 12l6-6M9 12h10M9 12l6 6M15 6h4M15 18h4"),
+  vlans: icon("M4 5h16M4 10h16M4 15h10M4 20h6M18 14l3 3-3 3"),
+  protocols: icon("M4 20V4M4 20h16M8 16v-4M12 16V8M16 16v-6"),
+  connections: icon("M7 7h10M13 3l4 4-4 4M17 17H7M11 13l-4 4 4 4"),
+  events: icon("M5 4h14v16H5zM9 8h6M9 12h6M9 16h3"),
+  services: icon("M4 5h16v5H4zM4 14h16v5H4zM8 7.5h.01M8 16.5h.01M12 7.5h5M12 16.5h5"),
+  ndi: icon("M3 6h13v12H3zM16 10l5-3v10l-5-3"),
+  vendors: icon("M4 8l8-4 8 4-8 4zM4 12l8 4 8-4M4 16l8 4 8-4"),
+  dhcp: icon("M12 3v4M12 17v4M3 12h4M17 12h4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"),
+  link: icon("M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"),
+  terminal: icon("M4 5h16v14H4zM7 9l3 3-3 3M12 15h5"),
+  issues: icon("M12 3 2 20h20L12 3zM12 10v4M12 17h.01"),
+  chevron: icon("M9 6l6 6-6 6"),
+  server: icon("M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01"),
+  client: icon("M5 12h11M12 8l4 4-4 4M19 5v14"),
+};
+
+export const SECTIONS = [
+  {
+    group: null,
+    items: [
+      { id: "overview", title: "Overview" },
+      { id: "issues", title: "Issues", primary: "Problem" },
+    ],
+  },
+  {
+    group: "Devices",
+    items: [
+      { id: "hosts", title: "All Devices" },
+      { id: "services", title: "Services & Ports", groupBy: "IP Address", groupLabel: "Hostname" },
+      { id: "dante", title: "Dante" },
+      { id: "nmos", title: "NMOS" },
+      { id: "artnet", title: "Art-Net" },
+      { id: "sacn", title: "sACN" },
+      { id: "ndi", title: "NDI" },
+    ],
+  },
+  // One item per vendor protocol table the engine sends (ids "vendor-…").
+  { group: "Vendor Protocols", tablePrefix: "vendor-", icon: "vendors" },
+  {
+    group: "Media & Timing",
+    items: [
+      { id: "streams", title: "AES67 / SAP" },
+      { id: "ptp", title: "PTP Clocks", primary: "Clock ID" },
+      { id: "universes", title: "DMX Universes" },
+      { id: "mdns", title: "mDNS Services", groupBy: "Address", groupLabel: "Host" },
+    ],
+  },
+  {
+    group: "Infrastructure",
+    items: [
+      { id: "lldp", title: "LLDP Neighbors" },
+      { id: "dhcp", title: "DHCP" },
+      { id: "snmp", title: "SNMP Agents" },
+      { id: "vlans", title: "VLANs & Trunks" },
+      { id: "multicast", title: "Multicast" },
+    ],
+  },
+  {
+    group: "Test Servers",
+    items: [{ id: "dhcp-server", title: "DHCP Server", icon: "dhcp" }],
+    tools: ["tcp-server", "udp-server", "websocket-server", "mqtt-broker", "http-server", "iperf3-server",
+      "tftp-server", "ntp-server", "osc", "syslog", "snmp-traps", "modbus-server", "opcua-server"],
+    icon: "server",
+  },
+  { group: "Clients", tools: ["tcp-client", "udp-client", "websocket-client", "modbus-client", "opcua-client"], icon: "client" },
+  {
+    group: "Analysis",
+    items: [
+      { id: "protocols", title: "Protocols" },
+      { id: "connections", title: "Connections" },
+      { id: "events", title: "Activity" },
+    ],
+  },
+];
+
+/** Dashboard tiles: table id plus an optional row filter. */
+export const TILES = [
+  { id: "issues", title: "Issues", count: (t) => t.rows.filter((r) => cell(t, r, "Severity") !== "Info").length },
+  { id: "hosts", title: "Devices" },
+  { id: "dante", title: "Dante" },
+  { id: "nmos", title: "NMOS" },
+  { id: "streams", title: "AES67 Streams" },
+  { id: "ptp", title: "PTP Masters", count: (t) => t.rows.filter((r) => cell(t, r, "State") !== "Slave").length },
+  { id: "dhcp", title: "Waiting for DHCP", count: (t) => t.rows.filter((r) => r.highlight).length },
+  { id: "services", title: "Open Services" },
+  { id: "ndi", title: "NDI Sources" },
+  { id: "artnet", title: "Art-Net Nodes" },
+  { id: "sacn", title: "sACN Sources" },
+  { id: "lldp", title: "LLDP Neighbors" },
+  { id: "vlans", title: "VLANs" },
+  { id: "multicast", title: "Multicast Groups" },
+];
+
+/** Reads a cell of `row` by column title. */
+export function cell(table, row, column) {
+  return row.cells[table.columns.indexOf(column)] ?? "";
+}
+
+/** Columns holding addresses and identifiers render in the monospaced face. */
+export const isMonoColumn = (column) =>
+  /IP|MAC|Address|ID|Grandmaster|Group|Chassis|CID|Local|Remote|Multicast|^Sources?$/.test(column);
+
+/** Smallest width of the "Open" column, in pixels. */
+export const ACTIONS_WIDTH = 200;
+
+/**
+ * Smallest column widths in pixels by kind of content, first match wins; wider
+ * windows scale them up in proportion. Widths depend on the column alone,
+ * never on the rows, so columns stay put while data arrives and changes.
+ */
+const COLUMN_WIDTHS = [
+  [/Description|Details|Message|TXT|Services|Open Ports|Capabilities|sysDescr|Content|Members|VLANs|Warning|Priorities|Tagged|Found Via|Seen Via/, 220],
+  [/Clock ID|Grandmaster|CID|Node ID|Identifier/, 220],
+  [/MAC|Chassis|sysObjectID|^Local$|^Remote$/, 170],
+  [/IP Address|Address$|DHCP Server|Multicast|^Group$|^Sources?$|^State$|^Status$/, 130],
+  [/^(PID|VLAN|Universe|Domain|Steps|Channels|Share|Level|ESTA|API|Version)$/, 70],
+  [/^(Port|Priority( \d)?|Native VLAN|QinQ Inner|Packets|Packets\/s|Bytes|Rate|Avg Size|Devices|Senders|Receivers|Stations|Universes|Severity|Class|Protocol|Role|Uptime|Since|Last Seen|Time|Packet Time|Accuracy)$/, 90],
+];
+const DEFAULT_COLUMN_WIDTH = 140;
+
+export const columnWidth = (column) => COLUMN_WIDTHS.find(([pattern]) => pattern.test(column))?.[1] ?? DEFAULT_COLUMN_WIDTH;

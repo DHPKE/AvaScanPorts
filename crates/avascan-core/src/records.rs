@@ -1,0 +1,924 @@
+//! Records kept in the inventory, and how each one renders as a table row.
+
+use crate::protocols::ptp::{GrandmasterInfo, Version};
+use crate::util::{ago, bitrate, hex_colon, join, timeticks};
+use serde::Serialize;
+use std::collections::BTreeSet;
+use std::net::Ipv4Addr;
+use std::time::Instant;
+
+/// A record that can be shown as a row of a table.
+pub trait Row {
+    const COLUMNS: &'static [&'static str];
+    fn cells(&self, now: Instant) -> Vec<String>;
+    fn highlight(&self) -> bool {
+        false
+    }
+    /// Actions the user can open for this row, such as a web interface.
+    fn links(&self) -> Vec<Link> {
+        Vec::new()
+    }
+}
+
+/// Something the user can open: a web interface or an SSH session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Link {
+    pub label: &'static str,
+    pub url: String,
+}
+
+fn opt<T: ToString>(v: &Option<T>) -> String {
+    v.as_ref().map(ToString::to_string).unwrap_or_default()
+}
+
+/// Packet and byte counters with a per-second rate.
+#[derive(Debug, Clone, Default)]
+pub struct Meter {
+    pub packets: u64,
+    pub bytes: u64,
+    window_bytes: u64,
+    window_packets: u64,
+    pub bits_per_sec: f64,
+    pub packets_per_sec: f64,
+}
+
+impl Meter {
+    pub fn add(&mut self, bytes: usize) {
+        self.packets += 1;
+        self.bytes += bytes as u64;
+        self.window_bytes += bytes as u64;
+        self.window_packets += 1;
+    }
+
+    /// Closes the current measurement window of `secs` seconds.
+    pub fn tick(&mut self, secs: f64) {
+        self.bits_per_sec = self.window_bytes as f64 * 8.0 / secs;
+        self.packets_per_sec = self.window_packets as f64 / secs;
+        self.window_bytes = 0;
+        self.window_packets = 0;
+    }
+}
+
+/// An IPv4 host seen on the network.
+#[derive(Debug, Clone)]
+pub struct Host {
+    pub ip: Ipv4Addr,
+    pub mac: Option<[u8; 6]>,
+    pub hostname: Option<String>,
+    pub sources: BTreeSet<&'static str>,
+    pub last_seen: Instant,
+    pub dns_checked: bool,
+    pub open_ports: BTreeSet<u16>,
+    pub links: Vec<Link>,
+}
+
+impl Host {
+    pub fn new(ip: Ipv4Addr) -> Self {
+        Self {
+            ip,
+            mac: None,
+            hostname: None,
+            sources: BTreeSet::new(),
+            last_seen: Instant::now(),
+            dns_checked: false,
+            open_ports: BTreeSet::new(),
+            links: Vec::new(),
+        }
+    }
+}
+
+impl Row for Host {
+    const COLUMNS: &'static [&'static str] = &[
+        "IP Address",
+        "MAC Address",
+        "Hostname",
+        "Open Ports",
+        "Found Via",
+        "Last Seen",
+    ];
+    fn cells(&self, now: Instant) -> Vec<String> {
+        vec![
+            self.ip.to_string(),
+            self.mac.map(|m| hex_colon(&m)).unwrap_or_default(),
+            opt(&self.hostname),
+            join(&self.open_ports),
+            join(&self.sources),
+            ago(now - self.last_seen),
+        ]
+    }
+    fn links(&self) -> Vec<Link> {
+        self.links.clone()
+    }
+}
+
+/// An open TCP port on a host, with what answered on it.
+#[derive(Debug, Clone)]
+pub struct Service {
+    pub ip: Ipv4Addr,
+    pub hostname: String,
+    pub port: u16,
+    pub name: &'static str,
+    pub detail: String,
+    pub last_seen: Instant,
+}
+
+impl Service {
+    /// How to open this service from AvaScan, if it can be opened. The link
+    /// always names the port, so several services of one device stay apart.
+    pub fn link(&self) -> Option<Link> {
+        let (label, scheme) = match self.name {
+            "HTTP" => ("Open Web Interface", "http"),
+            "HTTPS" => ("Open Web Interface", "https"),
+            "SSH" => ("Open SSH Terminal", "ssh"),
+            _ => return None,
+        };
+        Some(Link {
+            label,
+            url: format!("{scheme}://{}:{}", self.ip, self.port),
+        })
+    }
+}
+
+impl Row for Service {
+    const COLUMNS: &'static [&'static str] = &[
+        "IP Address",
+        "Hostname",
+        "Port",
+        "Service",
+        "Details",
+        "Last Seen",
+    ];
+    fn cells(&self, now: Instant) -> Vec<String> {
+        vec![
+            self.ip.to_string(),
+            self.hostname.clone(),
+            self.port.to_string(),
+            self.name.to_string(),
+            self.detail.clone(),
+            ago(now - self.last_seen),
+        ]
+    }
+    fn links(&self) -> Vec<Link> {
+        self.link().into_iter().collect()
+    }
+}
+
+/// An NDI source announced over mDNS.
+#[derive(Debug, Clone)]
+pub struct NdiSource {
+    pub name: String,
+    pub machine: String,
+    pub ip: Option<Ipv4Addr>,
+    pub port: u16,
+    pub last_seen: Instant,
+}
+
+impl Row for NdiSource {
+    const COLUMNS: &'static [&'static str] =
+        &["Source", "Machine", "IP Address", "Port", "Last Seen"];
+    fn cells(&self, now: Instant) -> Vec<String> {
+        vec![
+            self.name.clone(),
+            self.machine.clone(),
+            opt(&self.ip),
+            self.port.to_string(),
+            ago(now - self.last_seen),
+        ]
+    }
+}
+
+/// A resolved DNS-SD service instance.
+#[derive(Debug, Clone)]
+pub struct MdnsService {
+    pub instance: String,
+    pub service_type: String,
+    pub host: String,
+    pub addresses: Vec<Ipv4Addr>,
+    pub port: u16,
+    pub txt: String,
+    pub last_seen: Instant,
+}
+
+impl Row for MdnsService {
+    const COLUMNS: &'static [&'static str] =
+        &["Instance", "Service", "Host", "Address", "Port", "TXT"];
+    fn cells(&self, _: Instant) -> Vec<String> {
+        vec![
+            self.instance.clone(),
+            self.service_type.clone(),
+            self.host.clone(),
+            join(&self.addresses),
+            self.port.to_string(),
+            self.txt.clone(),
+        ]
+    }
+}
+
+/// A Dante device assembled from its `_netaudio-*` services.
+#[derive(Debug, Clone)]
+pub struct DanteDevice {
+    pub name: String,
+    pub ip: Option<Ipv4Addr>,
+    pub manufacturer: String,
+    pub model: String,
+    pub services: BTreeSet<String>,
+    pub channels: BTreeSet<String>,
+    pub last_seen: Instant,
+}
+
+impl Row for DanteDevice {
+    const COLUMNS: &'static [&'static str] = &[
+        "Device",
+        "IP Address",
+        "Manufacturer",
+        "Model",
+        "Channels",
+        "Services",
+    ];
+    fn cells(&self, _: Instant) -> Vec<String> {
+        vec![
+            self.name.clone(),
+            opt(&self.ip),
+            self.manufacturer.clone(),
+            self.model.clone(),
+            self.channels.len().to_string(),
+            join(&self.services),
+        ]
+    }
+}
+
+/// An AMWA NMOS node, registry or query API.
+#[derive(Debug, Clone)]
+pub struct NmosNode {
+    pub label: String,
+    pub role: &'static str,
+    pub address: String,
+    pub api_version: String,
+    pub node_id: String,
+    pub devices: Option<usize>,
+    pub senders: Option<usize>,
+    pub receivers: Option<usize>,
+    pub status: String,
+}
+
+impl Row for NmosNode {
+    const COLUMNS: &'static [&'static str] = &[
+        "Label",
+        "Role",
+        "Address",
+        "API",
+        "Node ID",
+        "Devices",
+        "Senders",
+        "Receivers",
+        "Status",
+    ];
+    fn cells(&self, _: Instant) -> Vec<String> {
+        vec![
+            self.label.clone(),
+            self.role.to_string(),
+            self.address.clone(),
+            self.api_version.clone(),
+            self.node_id.clone(),
+            opt(&self.devices),
+            opt(&self.senders),
+            opt(&self.receivers),
+            self.status.clone(),
+        ]
+    }
+}
+
+/// An AES67 / ST 2110 stream announced over SAP.
+#[derive(Debug, Clone)]
+pub struct Stream {
+    pub name: String,
+    pub source: Ipv4Addr,
+    pub group: Option<Ipv4Addr>,
+    pub port: Option<u16>,
+    pub encoding: String,
+    pub format: String,
+    pub ptime: String,
+    pub ptp_reference: String,
+    pub last_seen: Instant,
+}
+
+impl Row for Stream {
+    const COLUMNS: &'static [&'static str] = &[
+        "Session",
+        "Source",
+        "Multicast",
+        "Port",
+        "Format",
+        "Packet Time",
+        "PTP Reference",
+        "Last Seen",
+    ];
+    fn cells(&self, now: Instant) -> Vec<String> {
+        vec![
+            self.name.clone(),
+            self.source.to_string(),
+            opt(&self.group),
+            opt(&self.port),
+            self.format.clone(),
+            self.ptime.clone(),
+            self.ptp_reference.clone(),
+            ago(now - self.last_seen),
+        ]
+    }
+}
+
+/// A PTP clock and the grandmaster it advertises.
+#[derive(Debug, Clone)]
+pub struct PtpClock {
+    pub version: Version,
+    pub domain: u8,
+    pub clock_id: String,
+    pub ip: Option<Ipv4Addr>,
+    pub is_master: bool,
+    pub grandmaster: Option<GrandmasterInfo>,
+    pub sync_interval: Option<i8>,
+    pub best_master: bool,
+    pub last_seen: Instant,
+}
+
+impl PtpClock {
+    /// True when this clock advertises itself as grandmaster.
+    pub fn is_grandmaster(&self) -> bool {
+        self.is_master
+            && self
+                .grandmaster
+                .as_ref()
+                .is_some_and(|gm| gm.identity == self.clock_id)
+    }
+
+    fn state(&self) -> &'static str {
+        match (self.best_master, self.is_grandmaster(), self.is_master) {
+            (true, _, _) => "Grandmaster",
+            (false, true, _) => "Master (passive)",
+            (false, false, true) => "Boundary Master",
+            _ => "Slave",
+        }
+    }
+}
+
+impl Row for PtpClock {
+    const COLUMNS: &'static [&'static str] = &[
+        "Version",
+        "Domain",
+        "Clock ID",
+        "IP Address",
+        "State",
+        "Priority 1",
+        "Class",
+        "Accuracy",
+        "Priority 2",
+        "Grandmaster",
+        "Steps",
+        "Time Source",
+        "Sync",
+        "Last Seen",
+    ];
+    fn cells(&self, now: Instant) -> Vec<String> {
+        let gm = self.grandmaster.as_ref();
+        let field = |f: fn(&GrandmasterInfo) -> String| gm.map(f).unwrap_or_default();
+        vec![
+            self.version.to_string(),
+            self.domain.to_string(),
+            self.clock_id.clone(),
+            opt(&self.ip),
+            self.state().to_string(),
+            field(|g| g.priority1.to_string()),
+            field(|g| g.clock_class.to_string()),
+            field(|g| accuracy(g.accuracy)),
+            field(|g| g.priority2.to_string()),
+            field(|g| g.identity.clone()),
+            field(|g| g.steps_removed.to_string()),
+            field(|g| {
+                g.time_source
+                    .map(time_source)
+                    .unwrap_or_default()
+                    .to_string()
+            }),
+            self.sync_interval.map(log_interval).unwrap_or_default(),
+            ago(now - self.last_seen),
+        ]
+    }
+    fn highlight(&self) -> bool {
+        self.best_master
+    }
+}
+
+fn log_interval(log2: i8) -> String {
+    let secs = 2f64.powi(i32::from(log2));
+    if secs < 1.0 {
+        format!("{:.0} ms", secs * 1000.0)
+    } else {
+        format!("{secs:.0} s")
+    }
+}
+
+fn accuracy(code: u8) -> String {
+    const TABLE: [&str; 18] = [
+        "25 ns", "100 ns", "250 ns", "1 µs", "2.5 µs", "10 µs", "25 µs", "100 µs", "250 µs",
+        "1 ms", "2.5 ms", "10 ms", "25 ms", "100 ms", "250 ms", "1 s", "10 s", "> 10 s",
+    ];
+    match code {
+        0x20..=0x31 => TABLE[usize::from(code - 0x20)].to_string(),
+        0xfe => "Unknown".to_string(),
+        c => format!("0x{c:02x}"),
+    }
+}
+
+fn time_source(code: u8) -> &'static str {
+    match code {
+        0x10 => "Atomic",
+        0x20 => "GNSS",
+        0x30 => "Radio",
+        0x39 => "Serial",
+        0x40 => "PTP",
+        0x50 => "NTP",
+        0x60 => "Manual",
+        0xa0 => "Oscillator",
+        _ => "Other",
+    }
+}
+
+/// An Art-Net node.
+#[derive(Debug, Clone)]
+pub struct ArtNetNode {
+    pub node: crate::protocols::artnet::Node,
+    pub last_seen: Instant,
+}
+
+impl Row for ArtNetNode {
+    const COLUMNS: &'static [&'static str] = &[
+        "Short Name",
+        "Long Name",
+        "IP Address",
+        "MAC Address",
+        "Universes",
+        "Firmware",
+        "ESTA",
+        "Last Seen",
+    ];
+    fn cells(&self, now: Instant) -> Vec<String> {
+        let n = &self.node;
+        vec![
+            n.short_name.clone(),
+            n.long_name.clone(),
+            n.ip.to_string(),
+            n.mac.clone(),
+            join(&n.universes),
+            format!("{:#06x}", n.firmware),
+            format!("{:#06x}", n.esta_code),
+            ago(now - self.last_seen),
+        ]
+    }
+}
+
+/// An sACN source identified by its CID.
+#[derive(Debug, Clone)]
+pub struct SacnSource {
+    pub cid: String,
+    pub name: String,
+    pub ip: Option<Ipv4Addr>,
+    pub universes: BTreeSet<u16>,
+    pub priority: Option<u8>,
+    pub last_seen: Instant,
+}
+
+impl Row for SacnSource {
+    const COLUMNS: &'static [&'static str] = &[
+        "Source",
+        "IP Address",
+        "CID",
+        "Universes",
+        "Priority",
+        "Last Seen",
+    ];
+    fn cells(&self, now: Instant) -> Vec<String> {
+        vec![
+            self.name.clone(),
+            opt(&self.ip),
+            self.cid.clone(),
+            join(&self.universes),
+            opt(&self.priority),
+            ago(now - self.last_seen),
+        ]
+    }
+}
+
+/// DMX traffic for one universe from one source.
+#[derive(Debug, Clone, Default)]
+pub struct Universe {
+    pub protocol: &'static str,
+    pub universe: u16,
+    pub source: Option<Ipv4Addr>,
+    pub meter: Meter,
+}
+
+impl Row for Universe {
+    const COLUMNS: &'static [&'static str] = &["Protocol", "Universe", "Source", "Packets", "Rate"];
+    fn cells(&self, _: Instant) -> Vec<String> {
+        vec![
+            self.protocol.to_string(),
+            self.universe.to_string(),
+            opt(&self.source),
+            self.meter.packets.to_string(),
+            bitrate(self.meter.bits_per_sec),
+        ]
+    }
+}
+
+/// A switch or device announcing itself over LLDP.
+#[derive(Debug, Clone)]
+pub struct LldpNeighbor {
+    pub neighbor: crate::protocols::lldp::Neighbor,
+    pub source_mac: [u8; 6],
+    pub last_seen: Instant,
+}
+
+impl Row for LldpNeighbor {
+    const COLUMNS: &'static [&'static str] = &[
+        "System Name",
+        "Chassis ID",
+        "Port",
+        "Port Description",
+        "Mgmt Address",
+        "Capabilities",
+        "Native VLAN",
+        "VLANs",
+        "Description",
+    ];
+    fn cells(&self, _: Instant) -> Vec<String> {
+        let n = &self.neighbor;
+        vec![
+            n.system_name.clone(),
+            n.chassis_id.clone(),
+            n.port_id.clone(),
+            n.port_description.clone(),
+            opt(&n.management_ip),
+            n.capabilities.join(", "),
+            opt(&n.port_vlan),
+            join(
+                n.vlans
+                    .iter()
+                    .map(|(id, name)| format!("{id} {name}").trim().to_string()),
+            ),
+            n.system_description.clone(),
+        ]
+    }
+}
+
+/// An SNMP agent answering the MIB-II system group.
+#[derive(Debug, Clone, Default)]
+pub struct SnmpAgent {
+    pub ip: Option<Ipv4Addr>,
+    pub name: String,
+    pub description: String,
+    pub object_id: String,
+    pub uptime: Option<u64>,
+    pub contact: String,
+    pub location: String,
+}
+
+impl Row for SnmpAgent {
+    const COLUMNS: &'static [&'static str] = &[
+        "IP Address",
+        "sysName",
+        "sysDescr",
+        "sysObjectID",
+        "Uptime",
+        "Contact",
+        "Location",
+    ];
+    fn cells(&self, _: Instant) -> Vec<String> {
+        vec![
+            opt(&self.ip),
+            self.name.clone(),
+            self.description.clone(),
+            self.object_id.clone(),
+            self.uptime.map(timeticks).unwrap_or_default(),
+            self.contact.clone(),
+            self.location.clone(),
+        ]
+    }
+}
+
+/// A socket of this computer.
+#[derive(Debug, Clone)]
+pub struct Connection {
+    pub protocol: &'static str,
+    pub local: String,
+    pub remote: String,
+    pub state: String,
+    pub pids: String,
+}
+
+impl Row for Connection {
+    const COLUMNS: &'static [&'static str] = &["Protocol", "Local", "Remote", "State", "PID"];
+    fn cells(&self, _: Instant) -> Vec<String> {
+        vec![
+            self.protocol.to_string(),
+            self.local.clone(),
+            self.remote.clone(),
+            self.state.clone(),
+            self.pids.clone(),
+        ]
+    }
+}
+
+/// Traffic and membership of one IPv4 multicast group.
+#[derive(Debug, Clone, Default)]
+pub struct MulticastGroup {
+    pub group: Option<Ipv4Addr>,
+    pub port: Option<u16>,
+    pub protocol: &'static str,
+    pub hint: crate::protocols::media::PayloadHint,
+    /// What the group carries, worked out once per second.
+    pub content: String,
+    pub sources: BTreeSet<Ipv4Addr>,
+    pub members: BTreeSet<Ipv4Addr>,
+    pub payload_bytes: u64,
+    pub meter: Meter,
+}
+
+impl MulticastGroup {
+    pub fn avg_payload(&self) -> f64 {
+        self.payload_bytes as f64 / self.meter.packets.max(1) as f64
+    }
+}
+
+impl Row for MulticastGroup {
+    const COLUMNS: &'static [&'static str] = &[
+        "Group",
+        "Port",
+        "Content",
+        "Protocol",
+        "Sources",
+        "IGMP Members",
+        "Packets/s",
+        "Avg Size",
+        "Rate",
+    ];
+    fn cells(&self, _: Instant) -> Vec<String> {
+        vec![
+            opt(&self.group),
+            opt(&self.port),
+            self.content.clone(),
+            self.protocol.to_string(),
+            join(&self.sources),
+            join(&self.members),
+            format!("{:.0}", self.meter.packets_per_sec),
+            format!("{:.0} B", self.avg_payload()),
+            bitrate(self.meter.bits_per_sec),
+        ]
+    }
+}
+
+/// Traffic on one VLAN.
+#[derive(Debug, Clone, Default)]
+pub struct Vlan {
+    pub id: u16,
+    pub name: String,
+    pub priorities: BTreeSet<u8>,
+    pub macs: BTreeSet<[u8; 6]>,
+    pub inner_vlans: BTreeSet<u16>,
+    pub via_lldp: bool,
+    pub meter: Meter,
+}
+
+impl Row for Vlan {
+    const COLUMNS: &'static [&'static str] = &[
+        "VLAN",
+        "Name",
+        "Priorities (PCP)",
+        "Stations",
+        "QinQ Inner",
+        "Packets",
+        "Rate",
+        "Seen Via",
+    ];
+    fn cells(&self, _: Instant) -> Vec<String> {
+        let via = match (self.meter.packets > 0, self.via_lldp) {
+            (true, true) => "Tagged frames, LLDP",
+            (true, false) => "Tagged frames",
+            _ => "LLDP",
+        };
+        vec![
+            self.id.to_string(),
+            self.name.clone(),
+            join(&self.priorities),
+            self.macs.len().to_string(),
+            join(&self.inner_vlans),
+            self.meter.packets.to_string(),
+            bitrate(self.meter.bits_per_sec),
+            via.to_string(),
+        ]
+    }
+}
+
+/// Traffic statistics for one protocol.
+#[derive(Debug, Clone, Default)]
+pub struct ProtocolStat {
+    pub name: &'static str,
+    pub meter: Meter,
+    pub share: f64,
+}
+
+impl Row for ProtocolStat {
+    const COLUMNS: &'static [&'static str] = &["Protocol", "Packets", "Bytes", "Share", "Rate"];
+    fn cells(&self, _: Instant) -> Vec<String> {
+        vec![
+            self.name.to_string(),
+            self.meter.packets.to_string(),
+            self.meter.bytes.to_string(),
+            format!("{:.1} %", self.share * 100.0),
+            bitrate(self.meter.bits_per_sec),
+        ]
+    }
+}
+
+/// A line of the activity log.
+#[derive(Debug, Clone)]
+pub struct Event {
+    pub at: Instant,
+    pub level: &'static str,
+    pub message: String,
+}
+
+impl Row for Event {
+    const COLUMNS: &'static [&'static str] = &["Time", "Level", "Message"];
+    fn cells(&self, now: Instant) -> Vec<String> {
+        vec![
+            format!("{} ago", ago(now - self.at)),
+            self.level.to_string(),
+            self.message.clone(),
+        ]
+    }
+    fn highlight(&self) -> bool {
+        self.level == "Warning"
+    }
+}
+
+/// A device seen talking DHCP, as a client of any server (ours included).
+#[derive(Debug, Clone)]
+pub struct DhcpClient {
+    pub mac: [u8; 6],
+    pub hostname: String,
+    pub vendor: String,
+    pub last_message: &'static str,
+    pub address: Option<Ipv4Addr>,
+    pub server: Option<Ipv4Addr>,
+    pub state: &'static str,
+    pub last_seen: Instant,
+}
+
+impl Row for DhcpClient {
+    const COLUMNS: &'static [&'static str] = &[
+        "MAC Address",
+        "Hostname",
+        "Vendor Class",
+        "State",
+        "Address",
+        "DHCP Server",
+        "Last Message",
+        "Last Seen",
+    ];
+    fn cells(&self, now: Instant) -> Vec<String> {
+        vec![
+            hex_colon(&self.mac),
+            self.hostname.clone(),
+            self.vendor.clone(),
+            self.state.to_string(),
+            opt(&self.address),
+            opt(&self.server),
+            self.last_message.to_string(),
+            ago(now - self.last_seen),
+        ]
+    }
+    /// Devices nobody answers are the ones to look at.
+    fn highlight(&self) -> bool {
+        self.state == "Waiting"
+    }
+}
+
+/// A device on the DHCP server's network: a host the scan found there, a
+/// DHCP client asking for an address on it, or both when their MACs match.
+#[derive(Debug, Clone)]
+pub struct NetworkDevice {
+    pub ip: Option<Ipv4Addr>,
+    pub mac: Option<[u8; 6]>,
+    pub hostname: String,
+    /// The client's DHCP state, empty for a host never seen asking for an address.
+    pub dhcp: &'static str,
+    pub sources: BTreeSet<&'static str>,
+    pub last_seen: Instant,
+    pub links: Vec<Link>,
+}
+
+impl NetworkDevice {
+    pub fn new(host: Option<&Host>, client: Option<&DhcpClient>) -> Self {
+        let mut sources = host.map(|h| h.sources.clone()).unwrap_or_default();
+        if client.is_some() {
+            sources.insert("DHCP");
+        }
+        let hostname = host
+            .and_then(|h| h.hostname.clone())
+            .or_else(|| client.map(|c| c.hostname.clone()))
+            .unwrap_or_default();
+        let last_seen = [host.map(|h| h.last_seen), client.map(|c| c.last_seen)]
+            .into_iter()
+            .flatten()
+            .max()
+            .unwrap_or_else(Instant::now);
+        Self {
+            ip: host.map(|h| h.ip).or_else(|| client?.address),
+            mac: host.and_then(|h| h.mac).or(client.map(|c| c.mac)),
+            hostname,
+            dhcp: client.map_or("", |c| c.state),
+            sources,
+            last_seen,
+            links: host.map(|h| h.links.clone()).unwrap_or_default(),
+        }
+    }
+}
+
+impl Row for NetworkDevice {
+    const COLUMNS: &'static [&'static str] = &[
+        "IP Address",
+        "MAC Address",
+        "Hostname",
+        "DHCP",
+        "Found Via",
+        "Last Seen",
+    ];
+    fn cells(&self, now: Instant) -> Vec<String> {
+        vec![
+            opt(&self.ip),
+            self.mac.map(|m| hex_colon(&m)).unwrap_or_default(),
+            self.hostname.clone(),
+            self.dhcp.to_string(),
+            join(&self.sources),
+            ago(now - self.last_seen),
+        ]
+    }
+    fn highlight(&self) -> bool {
+        self.dhcp == "Waiting"
+    }
+    fn links(&self) -> Vec<Link> {
+        self.links.clone()
+    }
+}
+
+/// A device found through a vendor-specific protocol.
+#[derive(Debug, Clone)]
+pub struct VendorDevice {
+    pub protocol: &'static str,
+    pub name: String,
+    pub kind: String,
+    pub ip: Option<Ipv4Addr>,
+    pub id: String,
+    pub last_seen: Instant,
+}
+
+impl Row for VendorDevice {
+    const COLUMNS: &'static [&'static str] =
+        &["Device", "Identifier", "Type", "IP Address", "Last Seen"];
+    fn cells(&self, now: Instant) -> Vec<String> {
+        vec![
+            self.name.clone(),
+            self.id.clone(),
+            self.kind.clone(),
+            opt(&self.ip),
+            ago(now - self.last_seen),
+        ]
+    }
+}
+
+/// A problem found on the network, such as an address conflict or a loop.
+#[derive(Debug, Clone)]
+pub struct Issue {
+    pub severity: &'static str,
+    pub problem: &'static str,
+    pub subject: String,
+    pub detail: String,
+    pub since: Instant,
+}
+
+impl Row for Issue {
+    const COLUMNS: &'static [&'static str] =
+        &["Severity", "Problem", "Subject", "Details", "Since"];
+    fn cells(&self, now: Instant) -> Vec<String> {
+        vec![
+            self.severity.to_string(),
+            self.problem.to_string(),
+            self.subject.clone(),
+            self.detail.clone(),
+            format!("{} ago", ago(now - self.since)),
+        ]
+    }
+    fn highlight(&self) -> bool {
+        self.severity == crate::diagnostics::ERROR
+    }
+}

@@ -1,0 +1,234 @@
+// Sample data so the interface can be previewed in a plain browser
+// (open ui/index.html through any static web server). Not used by the app.
+
+const t = (id, title, columns, rows) => ({
+  id,
+  title,
+  columns,
+  rows: rows.map(([cells, highlight = false, links = []]) => ({ cells, highlight, links })),
+});
+
+const web = (ip, port = 80) => ({ label: "Open Web Interface", url: `http://${ip}:${port}` });
+const ssh = (ip) => ({ label: "Open SSH Terminal", url: `ssh://${ip}:22` });
+
+const VENDORS = [
+  ["vendor-qsys", "Q-SYS Q-LAN", [[["Core-110f", "192.168.10.70", "core", "192.168.10.70", "1s"]]]],
+  ["vendor-avdecc", "AVDECC (AVB / Milan)", [[["", "00:1b:92:ff:fe:01:02:03", "Model 00:1b:92:00:00:00:01:02", "", "2s"]]]],
+  ["vendor-hiqnet", "HiQnet (Harman)", []],
+  ["vendor-livewire", "Livewire+ (Axia)", []],
+  ["vendor-kinet", "KiNET (Color Kinetics)", []],
+  ["vendor-prodjlink", "Pro DJ Link", []],
+  ["vendor-tcnet", "TCNet", []],
+  ["vendor-crestron", "Crestron CIP", []],
+  ["vendor-amx", "AMX ICSP", []],
+  ["vendor-shure", "Shure Control", [[["ULXD4Q-RX1.local", "192.168.10.40", "", "192.168.10.40", "2m"]]]],
+  ["vendor-bose", "Bose ControlSpace", []],
+  ["vendor-dlive", "Allen & Heath dLive", []],
+  ["vendor-yamaha", "Yamaha RCP", []],
+];
+
+const SNAPSHOT = {
+  scanning: true,
+  interface: { name: "en0", label: "en0 — 192.168.10.21/24", ipv4: "192.168.10.21", prefix: 24, mac: null },
+  elapsedSecs: 754,
+  captureStatus: "Capturing",
+  dhcp: null,
+  tables: [
+    t("issues", "Issues", ["Severity", "Problem", "Subject", "Details", "Since"], [
+      [["Error", "IP address conflict", "192.168.10.40", "Answered by 00:0e:dd:61:7f:02, 00:0e:dd:61:7f:9a (or the device was replaced)", "2m ago"], true],
+      [["Warning", "No IGMP querier", "Network", "Multicast flows but no IGMP query was seen for 12m: snooping switches may flood or drop streams", "10m ago"]],
+      [["Warning", "Waiting for DHCP", "DIO-2-Rack (00:1d:c1:9f:00:12)", "No DHCP server answers this device", "4s ago"]],
+      [["Info", "Spanning tree root", "32768 · 00:1b:21:aa:00:01", "Root bridge of this segment", "12m ago"]],
+    ]),
+    t("hosts", "Devices", ["IP Address", "MAC Address", "Hostname", "Open Ports", "Found Via", "Last Seen"], [
+      [["192.168.10.1", "a4:91:b1:20:11:01", "core-sw01", "22, 80, 443", "ARP, LLDP, Port scan, SNMP", "2s"], false, [web("192.168.10.1"), ssh("192.168.10.1")]],
+      [["192.168.10.31", "00:1d:c1:4a:0b:21", "Stagebox-A.local", "80", "Dante, PTP, mDNS", "1s"], false, [web("192.168.10.31")]],
+      [["192.168.10.32", "00:1d:c1:4a:0b:22", "Stagebox-B.local", "80", "Dante, mDNS", "1s"], false, [web("192.168.10.32")]],
+      [["192.168.10.40", "00:0e:dd:61:7f:02", "ULXD4Q-RX1.local", "80, 2202", "Dante, mDNS, Shure Control", "3s"], false, [web("192.168.10.40")]],
+      [["192.168.10.55", "f0:ad:4e:10:aa:05", "gm-meinberg", "22, 443", "PTP, SAP", "1s"], false, [{ label: "Open Web Interface", url: "https://192.168.10.55:443" }, ssh("192.168.10.55")]],
+      [["192.168.10.70", "00:60:74:01:22:33", "Core-110f", "80, 1710", "Q-SYS Discovery, Port scan", "1s"], false, [web("192.168.10.70")]],
+      [["192.168.10.80", "00:50:c2:aa:01:80", "grandMA3-node", "", "Art-Net, sACN", "1s"]],
+      [["169.254.12.7", "00:1d:c1:9f:00:12", "", "", "Link-local", "4s"]],
+    ]),
+    t("services", "Services & Ports", ["IP Address", "Hostname", "Port", "Service", "Details", "Last Seen"], [
+      [["192.168.10.1", "core-sw01", "22", "SSH", "SSH-2.0-Cisco-1.25", "2m"], false, [ssh("192.168.10.1")]],
+      [["192.168.10.1", "core-sw01", "80", "HTTP", "Cisco Web UI — HTTP 302", "2m"], false, [web("192.168.10.1")]],
+      [["192.168.10.31", "Stagebox-A.local", "80", "HTTP", "DIO-32 Device Manager — lighttpd — HTTP 200", "2m"], false, [web("192.168.10.31")]],
+      [["192.168.10.40", "ULXD4Q-RX1.local", "2202", "Shure Control", "", "2m"]],
+      [["192.168.10.70", "Core-110f", "1710", "Q-SYS QRC", "", "2m"]],
+    ]),
+    t("ndi", "NDI", ["Source", "Machine", "IP Address", "Port", "Last Seen"], [
+      [["Camera 1", "PTZ-CAM-01", "192.168.10.90", "5961", "3s"]],
+      [["Program", "VMIX-PC", "192.168.10.91", "5962", "3s"]],
+    ]),
+    t("dhcp", "DHCP", ["MAC Address", "Hostname", "Vendor Class", "State", "Address", "DHCP Server", "Last Message", "Last Seen"], [
+      [["00:1d:c1:9f:00:12", "DIO-2-Rack", "", "Waiting", "", "", "Discover", "4s"], true],
+      [["00:0e:dd:61:7f:02", "ULXD4Q-RX1", "Shure", "Leased", "192.168.10.40", "192.168.10.1", "Ack", "12m"]],
+    ]),
+    t("dhcp-network", "Devices on This Network", ["IP Address", "MAC Address", "Hostname", "DHCP", "Found Via", "Last Seen"], [
+      [["192.168.10.1", "a4:91:b1:20:11:01", "core-sw01", "", "ARP, LLDP, Port scan, SNMP", "2s"], false, [web("192.168.10.1"), ssh("192.168.10.1")]],
+      [["192.168.10.31", "00:1d:c1:4a:0b:21", "Stagebox-A.local", "", "Dante, PTP, mDNS", "1s"], false, [web("192.168.10.31")]],
+      [["192.168.10.40", "00:0e:dd:61:7f:02", "ULXD4Q-RX1.local", "Leased", "DHCP, Dante, mDNS, Shure Control", "3s"], false, [web("192.168.10.40")]],
+      [["192.168.10.70", "00:60:74:01:22:33", "Core-110f", "", "Q-SYS Discovery, Port scan", "1s"], false, [web("192.168.10.70")]],
+      [["", "00:1d:c1:9f:00:12", "DIO-2-Rack", "Waiting", "DHCP", "4s"], true],
+    ]),
+    t("dante", "Dante", ["Device", "IP Address", "Manufacturer", "Model", "Channels", "Services"], [
+      [["Stagebox-A", "192.168.10.31", "Audinate", "DIO-32", "32", "arc, chan, cmc, dbc"]],
+      [["Stagebox-B", "192.168.10.32", "Audinate", "DIO-32", "32", "arc, chan, cmc, dbc"]],
+      [["ULXD4Q-RX1", "192.168.10.40", "Shure", "ULXD4Q", "4", "arc, chan, cmc"]],
+    ]),
+    t("nmos", "NMOS", ["Label", "Role", "Address", "API", "Node ID", "Devices", "Senders", "Receivers", "Status"], [
+      [["Registry", "Registry", "192.168.10.60:8235", "v1.3", "", "", "", "", "Reachable"]],
+      [["Gateway 2110", "Node", "192.168.10.61:80", "v1.3", "5d1c3a0e-6f6b-4e1b-9c3a-0b7d1c2e3f40", "1", "8", "8", "Reachable"]],
+    ]),
+    t("streams", "AES67 / SAP", ["Session", "Source", "Multicast", "Port", "Format", "Packet Time", "PTP Reference", "Last Seen"], [
+      [["Stage Box 1 : 32", "192.168.10.31", "239.69.10.31", "5004", "L24 48000 Hz × 8", "1 ms", "IEEE1588-2008:00-1D-C1-FF-FE-4A-0B-21:0", "4s"]],
+      [["Playout Main", "192.168.10.55", "239.69.10.55", "5004", "L24 48000 Hz × 2", "1 ms", "IEEE1588-2008:F0-AD-4E-FF-FE-10-AA-05:0", "7s"]],
+    ]),
+    t("ptp", "PTP Clocks", ["Version", "Domain", "Clock ID", "IP Address", "State", "Priority 1", "Class", "Accuracy", "Priority 2", "Grandmaster", "Steps", "Time Source", "Sync", "Last Seen"], [
+      [["PTPv2", "0", "f0:ad:4e:ff:fe:10:aa:05", "192.168.10.55", "Grandmaster", "100", "6", "100 ns", "128", "f0:ad:4e:ff:fe:10:aa:05", "0", "GNSS", "125 ms", "0s"], true],
+      [["PTPv2", "0", "00:1d:c1:ff:fe:4a:0b:21", "192.168.10.31", "Master (passive)", "128", "248", "Unknown", "128", "00:1d:c1:ff:fe:4a:0b:21", "0", "Oscillator", "", "1s"]],
+      [["PTPv1", "0", "00:1d:c1:4a:0b:21", "192.168.10.31", "Grandmaster", "128", "4", "", "", "00:1d:c1:4a:0b:21", "0", "", "250 ms", "0s"], true],
+      [["PTPv2", "0", "00:0e:dd:ff:fe:61:7f:02", "192.168.10.40", "Slave", "", "", "", "", "", "", "", "", "1s"]],
+    ]),
+    t("artnet", "Art-Net", ["Short Name", "Long Name", "IP Address", "MAC Address", "Universes", "Firmware", "ESTA", "Last Seen"], [
+      [["MA Node 1", "grandMA3 node 4 Port", "192.168.10.80", "00:50:c2:aa:01:80", "0, 1, 2, 3", "0x0104", "0x414d", "2s"]],
+    ]),
+    t("sacn", "sACN", ["Source", "IP Address", "CID", "Universes", "Priority", "Last Seen"], [
+      [["grandMA3 onPC", "192.168.10.80", "6f3c1e10-0a3b-4c2d-9e8f-1a2b3c4d5e6f", "1, 2, 3, 4", "100", "0s"]],
+    ]),
+    t("universes", "DMX Universes", ["Protocol", "Universe", "Source", "Packets", "Rate"], [
+      [["sACN", "1", "192.168.10.80", "17 223", "102.4 kb/s"]],
+      [["Art-Net", "0", "192.168.10.80", "16 980", "98.1 kb/s"]],
+    ]),
+    t("mdns", "mDNS Services", ["Instance", "Service", "Host", "Address", "Port", "TXT"], [
+      [["Stagebox-A", "_netaudio-arc._udp", "Stagebox-A.local", "192.168.10.31", "4440", "arcp_vers=2.7.41 router_info=Brooklyn_II"]],
+      [["Gateway 2110", "_nmos-node._tcp", "gw2110.local", "192.168.10.61", "80", "api_proto=http api_ver=v1.3"]],
+      [["Stagebox-A", "_netaudio-cmc._udp", "Stagebox-A.local", "192.168.10.31", "8800", "id=001dc1fffe5a0b31"]],
+      [["Stagebox-A", "_netaudio-dbc._udp", "Stagebox-A.local", "192.168.10.31", "4455", ""]],
+      [["Stagebox-A", "_http._tcp", "Stagebox-A.local", "192.168.10.31", "80", "path=/"]],
+      [["Gateway 2110", "_http._tcp", "gw2110.local", "192.168.10.61", "80", ""]],
+      [["FOH Mac", "_ssh._tcp", "foh-mac.local", "192.168.10.5", "22", ""]],
+    ]),
+    t("lldp", "LLDP Neighbors", ["System Name", "Chassis ID", "Port", "Port Description", "Mgmt Address", "Capabilities", "Native VLAN", "VLANs", "Description"], [
+      [["core-sw01", "a4:91:b1:20:11:00", "Gi1/0/12", "AV Rack 2", "192.168.10.1", "Bridge, Router", "10", "10 Dante, 20 Lighting, 30 Control", "Cisco IOS Software, C9300"]],
+    ]),
+    t("snmp", "SNMP Agents", ["IP Address", "sysName", "sysDescr", "sysObjectID", "Uptime", "Contact", "Location"], [
+      [["192.168.10.1", "core-sw01", "Cisco IOS Software, C9300", "1.3.6.1.4.1.9.1.2494", "41d 07h 12m", "noc@example.com", "FOH Rack"]],
+    ]),
+    t("vlans", "VLANs & Trunks", ["VLAN", "Name", "Priorities (PCP)", "Stations", "QinQ Inner", "Packets", "Rate", "Seen Via"], [
+      [["10", "Dante", "5, 7", "14", "", "1 248 112", "48.20 Mb/s", "Tagged frames, LLDP"]],
+      [["20", "Lighting", "0", "3", "", "35 120", "201.0 kb/s", "Tagged frames, LLDP"]],
+      [["30", "Control", "", "0", "", "0", "0 b/s", "LLDP"]],
+    ]),
+    t("multicast", "Multicast", ["Group", "Port", "Content", "Protocol", "Sources", "IGMP Members", "Packets/s", "Avg Size", "Rate"], [
+      [["224.0.1.129", "319", "PTP control", "PTP", "192.168.10.55, 192.168.10.31", "192.168.10.40", "16", "44 B", "61.2 kb/s"]],
+      [["239.69.10.31", "5004", "AES67 / ST 2110-30 audio · L24 48000 Hz × 8 (Stage Box 1 : 32)", "RTP (AES67/ST 2110)", "192.168.10.31", "192.168.10.32", "1000", "300 B", "2.46 Mb/s"]],
+      [["239.255.32.5", "4321", "Dante audio flow", "Dante Audio", "192.168.10.32", "192.168.10.40", "1333", "868 B", "9.82 Mb/s"]],
+      [["239.100.1.1", "20000", "Video, likely ST 2110-20", "RTP (AES67/ST 2110)", "192.168.10.95", "192.168.10.96", "135000", "1240 B", "1.34 Gb/s"]],
+      [["239.255.0.1", "5568", "sACN control", "sACN", "192.168.10.80", "", "44", "638 B", "102.4 kb/s"]],
+    ]),
+    t("protocols", "Protocols", ["Protocol", "Packets", "Bytes", "Share", "Rate"], [
+      [["Dante Audio", "2100000", "612000000", "61.0 %", "38.10 Mb/s"]],
+      [["RTP (AES67/ST 2110)", "754000", "260000000", "25.9 %", "9.82 Mb/s"]],
+      [["PTP", "96400", "8900000", "0.9 %", "122.4 kb/s"]],
+      [["sACN", "17223", "11000000", "1.1 %", "102.4 kb/s"]],
+      [["mDNS", "5210", "2100000", "0.2 %", "8.1 kb/s"]],
+      [["LLDP", "26", "9100", "0.0 %", "120 b/s"]],
+    ]),
+    t("connections", "Connections", ["Protocol", "Local", "Remote", "State", "PID"], [
+      [["TCP", "192.168.10.21:52144", "192.168.10.61:80", "ESTABLISHED", "4120"]],
+      [["UDP", "0.0.0.0:5353", "", "", "301"]],
+    ]),
+    t("events", "Activity", ["Time", "Level", "Message"], [
+      [["1s ago", "Info", "PTPv2 clock f0:ad:4e:ff:fe:10:aa:05 on domain 0"]],
+      [["3s ago", "Info", "SAP stream \"Playout Main\" from 192.168.10.55"]],
+      [["5s ago", "Info", "LLDP neighbor core-sw01 port Gi1/0/12"]],
+      [["9s ago", "Info", "Scan started on en0 — 192.168.10.21/24"]],
+    ]),
+    ...VENDORS.map(([id, title, rows]) => t(id, title, ["Device", "Identifier", "Type", "IP Address", "Last Seen"], rows)),
+  ],
+};
+
+// A running MQTT broker and Modbus client with a little traffic.
+const TOOL_LOG = [
+  ["mqtt-broker", "info", "", "Started on port 1883", ""],
+  ["mqtt-broker", "info", "192.168.10.40:51522", "Connected as \"ulxd-rx1\"", ""],
+  ["mqtt-broker", "info", "192.168.10.40:51522", "Subscribed to stage/#", ""],
+  ["mqtt-broker", "in", "192.168.10.40:51522 stage/mic1/battery", "{\"level\": 80}", "7b 22 6c 65 76 65 6c 22 3a 20 38 30 7d"],
+  ["mqtt-broker", "out", "stage/mic1/mute", "true", "74 72 75 65"],
+  ["modbus-client", "info", "192.168.10.60:502", "Connected", ""],
+  ["modbus-client", "out", "192.168.10.60:502", "Read holding registers 0–5 (unit 1)", ""],
+  ["modbus-client", "in", "192.168.10.60:502", "Holding registers 0–5: 230 231 229 50 0 1", ""],
+  ["modbus-client", "out", "192.168.10.60:502", "Write coils 4 = 1 (unit 1)", ""],
+  ["modbus-client", "in", "192.168.10.60:502", "Written", ""],
+].map(([tool, direction, peer, text, hex], i) => ({ seq: i + 1, at: Date.now() - (10 - i) * 1500, tool, direction, peer, text, hex, bytes: hex ? hex.split(" ").length : 0 }));
+const running = new Map([
+  ["mqtt-broker", { kind: "mqtt-broker", port: 1883, host: "", folder: "", peers: ["192.168.10.40:51522"] }],
+  ["modbus-client", { kind: "modbus-client", port: 502, host: "192.168.10.60", folder: "", peers: ["192.168.10.60:502"] }],
+]);
+
+// A few packets of one device for the packet analyzer.
+const hex = (text) => [...new TextEncoder().encode(text)].map((b) => b.toString(16).padStart(2, "0")).join("");
+const ETHERNET = "01005e000181001dc14a0b210800";
+const IPV4 = "45b8004a00004000011100000a0a0a1fe0000181";
+const PACKETS = [
+  ["PTP", "224.0.1.129", "PTPv2 Sync, domain 0, clock 00:1d:c1:ff:fe:4a:0b:21", [], "013f013f00360000", "PTP", "00020000"],
+  ["RTP (AES67/ST 2110)", "239.69.1.31", "Payload type 97, sequence 4660, timestamp 48000, SSRC 0x0badcafe", [], "138c138c01280000", "RTP", "80611234"],
+  ["RTP (AES67/ST 2110)", "239.69.1.31", "Payload type 97, sequence 4664, timestamp 48192, SSRC 0x0badcafe", ["RTP sequence gap: 3 packets lost"], "138c138c01280000", "RTP", "80611238"],
+  ["mDNS", "224.0.0.251", "Response: Stagebox-A._netaudio-arc._udp.local (SRV) and 2 more", [], "14e914e900400000", "mDNS", hex("Stagebox-A")],
+  ["HTTP", "192.168.10.21", "49152 → 80 [RST, ACK] Seq=1 Ack=1 Win=0 Len=0", ["TCP connection reset"], "c000005000000001", "TCP", ""],
+].map(([protocol, destination, info, problems, transport, title, payload], i) => {
+  const bytes = ETHERNET + IPV4 + transport + payload + hex(" AvaScan preview payload");
+  const row = { id: i + 1, time: i * 0.125, source: "192.168.10.31", destination, protocol, length: bytes.length / 2, info, problems };
+  const layers = [
+    { title: "Ethernet", start: 0, end: 14, fields: [{ name: "Destination", value: "01:00:5e:00:01:81 (multicast)" }, { name: "Source", value: "00:1d:c1:4a:0b:21" }] },
+    { title: "IPv4", start: 14, end: 34, fields: [{ name: "Source", value: "192.168.10.31" }, { name: "Destination", value: destination }, { name: "DSCP", value: "46 (EF)" }, { name: "TTL", value: "1" }] },
+    { title, start: 34, end: 42, fields: [{ name: "Summary", value: info }] },
+  ];
+  return { row, layers, payload: 42, bytes };
+});
+let analyzerPaused = false;
+
+function analyzerPackets({ text, problemsOnly }) {
+  const wanted = text.trim().toLowerCase();
+  const matching = PACKETS.filter((p) => (!problemsOnly || p.row.problems.length) && JSON.stringify(p).toLowerCase().includes(wanted));
+  return {
+    target: "192.168.10.31",
+    paused: analyzerPaused,
+    recorded: PACKETS.length,
+    dropped: 0,
+    problems: PACKETS.filter((p) => p.row.problems.length).length,
+    matched: matching.length,
+    rows: matching.map((p) => p.row),
+  };
+}
+
+export async function invoke(command, args) {
+  switch (command) {
+    case "analyzer_packets":
+      return analyzerPackets(args.query);
+    case "analyzer_packet":
+      return PACKETS.find((p) => p.row.id === args.id) ?? null;
+    case "analyzer_pause":
+      analyzerPaused = args.paused;
+      return null;
+    case "tools":
+      return { running: [...running.values()], log: TOOL_LOG.filter((e) => e.seq > args.since) };
+    case "tool_start":
+      running.set(args.config.kind, { ...args.config, peers: [] });
+      return null;
+    case "tool_stop":
+      running.delete(args.kind);
+      return null;
+    case "interfaces":
+      return [SNAPSHOT.interface];
+    case "snapshot":
+      return SNAPSHOT;
+    case "open_link":
+      window.open(args.url, "_blank");
+      return null;
+    default:
+      return null;
+  }
+}

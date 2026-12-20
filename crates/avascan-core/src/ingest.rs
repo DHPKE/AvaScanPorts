@@ -1,0 +1,416 @@
+//! Turns decoded packets into inventory updates. Shared by the UDP listeners
+//! and the packet capture so either path yields the same results.
+
+use crate::inventory::State;
+use crate::limits::{self, Capped, CappedSet};
+use crate::protocols::{artnet, avdecc, dhcp, lldp, ptp, qsys, sacn, sap, vendor};
+use crate::records::*;
+use std::net::Ipv4Addr;
+use std::time::Instant;
+
+/// Dispatches a UDP payload to the parser for its port.
+pub fn udp(state: &mut State, src: Ipv4Addr, dst_port: u16, payload: &[u8]) {
+    match dst_port {
+        ptp::EVENT_PORT | ptp::GENERAL_PORT => ptp_message(state, Some(src), payload),
+        sap::PORT => sap_announcement(state, payload),
+        artnet::PORT => artnet_packet(state, src, payload),
+        sacn::PORT => sacn_packet(state, src, payload),
+        qsys::PORT => {
+            if let Some(a) = qsys::parse(payload) {
+                let ip = a.lan_a.unwrap_or(src);
+                vendor_device(
+                    state,
+                    vendor::QSYS.name,
+                    Some(ip),
+                    ip.to_string(),
+                    &a.name,
+                    &a.kind,
+                );
+            }
+        }
+        dhcp::SERVER_PORT | dhcp::CLIENT_PORT => {
+            if let Some(msg) = dhcp::parse(payload) {
+                dhcp_message(state, &msg);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Records a PTP message; `src` is `None` for layer-2 PTP.
+pub fn ptp_message(state: &mut State, src: Option<Ipv4Addr>, payload: &[u8]) {
+    let Some(msg) = ptp::parse(payload) else {
+        return;
+    };
+    let key = (msg.version, msg.domain, msg.clock_id.clone());
+    if !state.ptp.admits(&key) {
+        return;
+    }
+    let is_new = !state.ptp.contains_key(&key);
+    let clock = state.ptp.entry(key).or_insert_with(|| PtpClock {
+        version: msg.version,
+        domain: msg.domain,
+        clock_id: msg.clock_id.clone(),
+        ip: src,
+        is_master: false,
+        grandmaster: None,
+        sync_interval: None,
+        best_master: false,
+        last_seen: Instant::now(),
+    });
+    clock.last_seen = Instant::now();
+    clock.ip = src.or(clock.ip);
+    match msg.role {
+        ptp::Role::Master => clock.is_master = true,
+        ptp::Role::Slave if msg.version != ptp::Version::V1 => clock.is_master = false,
+        _ => {}
+    }
+    if msg.kind == "Sync" {
+        clock.sync_interval = Some(msg.log_interval);
+    }
+    // PTPv1 slaves echo their master's dataset in Delay_Req; only masters own it.
+    if msg.role == ptp::Role::Master {
+        if let Some(gm) = msg.grandmaster {
+            clock.grandmaster = Some(gm);
+        }
+    }
+    if is_new {
+        state.log(
+            "Info",
+            format!(
+                "{} clock {} on domain {}",
+                msg.version, msg.clock_id, msg.domain
+            ),
+        );
+    }
+    if let Some(ip) = src {
+        state.host(ip, "PTP");
+    }
+}
+
+/// Records or removes an AES67 stream announced over SAP.
+pub fn sap_announcement(state: &mut State, payload: &[u8]) {
+    let Some(a) = sap::parse(payload) else { return };
+    let key = (a.origin, a.msg_id_hash);
+    if a.deletion {
+        state.streams.remove(&key);
+        return;
+    }
+    if !state.streams.admits(&key) {
+        return;
+    }
+    let sdp = a.sdp;
+    let format = match (sdp.sample_rate, sdp.channels) {
+        (Some(rate), Some(ch)) => format!("{} {} Hz × {ch}", sdp.encoding, rate),
+        _ => sdp.encoding.clone(),
+    };
+    if !state.streams.contains_key(&key) {
+        state.log(
+            "Info",
+            format!("SAP stream \"{}\" from {}", sdp.session_name, a.origin),
+        );
+    }
+    state.streams.insert(
+        key,
+        Stream {
+            name: limits::text(sdp.session_name),
+            source: a.origin,
+            group: sdp.connection,
+            port: sdp.port,
+            encoding: limits::text(sdp.encoding),
+            format: limits::text(format),
+            ptime: limits::text(sdp.ptime.unwrap_or_default()),
+            ptp_reference: limits::text(sdp.ptp_reference.unwrap_or_default()),
+            last_seen: Instant::now(),
+        },
+    );
+    state.host(a.origin, "SAP");
+}
+
+/// Records Art-Net nodes and DMX traffic.
+pub fn artnet_packet(state: &mut State, src: Ipv4Addr, payload: &[u8]) {
+    match artnet::parse(payload) {
+        Some(artnet::Packet::PollReply(node)) => {
+            let key = (node.ip, node.bind_index);
+            if !state.artnet.admits(&key) {
+                return;
+            }
+            if !state.artnet.contains_key(&key) {
+                state.log(
+                    "Info",
+                    format!("Art-Net node \"{}\" at {}", node.short_name, node.ip),
+                );
+            }
+            state.name_host(node.ip, "Art-Net", &node.short_name);
+            state.artnet.insert(
+                key,
+                ArtNetNode {
+                    node,
+                    last_seen: Instant::now(),
+                },
+            );
+        }
+        Some(artnet::Packet::Dmx { universe, .. }) => {
+            dmx_universe(state, "Art-Net", universe, src, payload.len());
+        }
+        _ => {}
+    }
+}
+
+/// Records sACN sources, their universes and DMX traffic.
+pub fn sacn_packet(state: &mut State, src: Ipv4Addr, payload: &[u8]) {
+    let Some(pkt) = sacn::parse(payload) else {
+        return;
+    };
+    if !state.sacn.admits(&pkt.cid) {
+        return;
+    }
+    if !state.sacn.contains_key(&pkt.cid) {
+        state.log(
+            "Info",
+            format!("sACN source \"{}\" at {src}", pkt.source_name),
+        );
+    }
+    let source = state
+        .sacn
+        .entry(pkt.cid.clone())
+        .or_insert_with(|| SacnSource {
+            cid: pkt.cid,
+            name: pkt.source_name,
+            ip: Some(src),
+            universes: Default::default(),
+            priority: None,
+            last_seen: Instant::now(),
+        });
+    source.last_seen = Instant::now();
+    match pkt.kind {
+        sacn::Kind::Data { universe, priority } => {
+            source.universes.insert_capped(universe);
+            source.priority = Some(priority);
+            dmx_universe(state, "sACN", universe, src, payload.len());
+        }
+        sacn::Kind::Discovery { universes } => universes
+            .into_iter()
+            .for_each(|universe| source.universes.insert_capped(universe)),
+    }
+    state.host(src, "sACN");
+}
+
+fn dmx_universe(
+    state: &mut State,
+    protocol: &'static str,
+    universe: u16,
+    src: Ipv4Addr,
+    len: usize,
+) {
+    let key = (protocol, universe, src);
+    if !state.universes.admits(&key) {
+        return;
+    }
+    state
+        .universes
+        .entry(key)
+        .or_insert_with(|| Universe {
+            protocol,
+            universe,
+            source: Some(src),
+            ..Default::default()
+        })
+        .meter
+        .add(len);
+}
+
+/// Tracks DHCP clients and which server, if any, answers them.
+pub fn dhcp_message(state: &mut State, msg: &dhcp::Message) {
+    use dhcp::MessageType::*;
+    if !state.dhcp.admits(&msg.mac) {
+        return;
+    }
+    let is_new = !state.dhcp.contains_key(&msg.mac);
+    let client = state.dhcp.entry(msg.mac).or_insert_with(|| DhcpClient {
+        mac: msg.mac,
+        hostname: String::new(),
+        vendor: String::new(),
+        last_message: "",
+        address: None,
+        server: None,
+        state: "Waiting",
+        last_seen: Instant::now(),
+    });
+    client.last_seen = Instant::now();
+    client.last_message = msg.kind.name();
+    if let Some(name) = &msg.hostname {
+        client.hostname = name.clone();
+    }
+    if let Some(vendor) = &msg.vendor_class {
+        client.vendor = vendor.clone();
+    }
+    match msg.kind {
+        Discover => {
+            client.state = "Waiting";
+            client.address = None;
+            client.server = None;
+        }
+        Request => {
+            client.state = "Requested";
+            client.address = msg.requested_ip.or(client.address);
+            client.server = msg.server_id.or(client.server);
+        }
+        Offer => {
+            client.state = "Offered";
+            client.address = Some(msg.yiaddr);
+            client.server = msg.server_id;
+        }
+        Ack => {
+            client.state = "Leased";
+            client.address = Some(msg.yiaddr)
+                .filter(|ip| !ip.is_unspecified())
+                .or(client.address);
+            client.server = msg.server_id;
+        }
+        Nak => client.state = "Refused",
+        Release => client.state = "Released",
+        Decline => {
+            client.state = "Declined";
+            client.address = msg.requested_ip.or(client.address);
+        }
+        _ => {}
+    }
+    if let (Offer | Ack, Some(server)) = (msg.kind, msg.server_id) {
+        state.watch.dhcp_server(server);
+    }
+    if is_new {
+        let name = if client.hostname.is_empty() {
+            crate::util::hex_colon(&msg.mac)
+        } else {
+            client.hostname.clone()
+        };
+        state.log("Info", format!("DHCP {} from {name}", msg.kind.name()));
+    }
+}
+
+/// Records (or refreshes) a device seen through a vendor protocol.
+pub fn vendor_device(
+    state: &mut State,
+    protocol: &'static str,
+    ip: Option<Ipv4Addr>,
+    id: String,
+    name: &str,
+    kind: &str,
+) {
+    let key = (protocol, id.clone());
+    if !state.vendors.admits(&key) {
+        return;
+    }
+    if !state.vendors.contains_key(&key) {
+        state.log(
+            "Info",
+            format!(
+                "{protocol} device {}",
+                if name.is_empty() { &id } else { name }
+            ),
+        );
+    }
+    let device = state.vendors.entry(key).or_insert_with(|| VendorDevice {
+        protocol,
+        name: String::new(),
+        kind: String::new(),
+        ip,
+        id,
+        last_seen: Instant::now(),
+    });
+    device.last_seen = Instant::now();
+    device.ip = ip.or(device.ip);
+    if !name.is_empty() {
+        device.name = name.to_string();
+    }
+    if !kind.is_empty() {
+        device.kind = kind.to_string();
+    }
+    if let Some(ip) = ip {
+        state.host(ip, protocol);
+    }
+}
+
+/// Records an AVB / Milan entity from an AVDECC ADP message.
+pub fn avdecc_frame(state: &mut State, payload: &[u8]) {
+    let Some(adv) = avdecc::parse(payload) else {
+        return;
+    };
+    const PROTOCOL: &str = vendor::AVDECC.name;
+    if adv.departing {
+        state.vendors.remove(&(PROTOCOL, adv.entity_id));
+    } else {
+        let model = format!("Model {}", adv.entity_model_id);
+        vendor_device(state, PROTOCOL, None, adv.entity_id, "", &model);
+    }
+}
+
+/// Records an LLDP neighbor and the VLANs it advertises.
+pub fn lldp_frame(state: &mut State, source_mac: [u8; 6], payload: &[u8]) {
+    let Some(neighbor) = lldp::parse(payload) else {
+        return;
+    };
+    let key = (neighbor.chassis_id.clone(), neighbor.port_id.clone());
+    if !state.lldp.admits(&key) {
+        return;
+    }
+    for (id, name) in neighbor
+        .vlans
+        .iter()
+        .chain(neighbor.port_vlan.map(|id| (id, String::new())).iter())
+    {
+        // At most 4096 VLANs exist: the id is masked to twelve bits.
+        let vlan = state.vlans.entry(*id).or_insert_with(|| Vlan {
+            id: *id,
+            ..Default::default()
+        });
+        vlan.via_lldp = true;
+        if !name.is_empty() {
+            vlan.name = name.clone();
+        }
+    }
+    if let Some(host) = neighbor
+        .management_ip
+        .and_then(|ip| state.host(ip, "LLDP"))
+        .filter(|_| !neighbor.system_name.is_empty())
+    {
+        host.hostname = Some(neighbor.system_name.clone());
+    }
+    if !state.lldp.contains_key(&key) {
+        state.log(
+            "Info",
+            format!(
+                "LLDP neighbor {} port {}",
+                neighbor.system_name, neighbor.port_id
+            ),
+        );
+    }
+    state.lldp.insert(
+        key,
+        LldpNeighbor {
+            neighbor,
+            source_mac,
+            last_seen: Instant::now(),
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn art_poll_reply_creates_node_and_host() {
+        let mut p = vec![0u8; 239];
+        p[..8].copy_from_slice(b"Art-Net\0");
+        p[8..10].copy_from_slice(&0x2100u16.to_le_bytes());
+        p[10..14].copy_from_slice(&[10, 0, 0, 9]);
+        p[26..29].copy_from_slice(b"Dim");
+        let mut state = State::default();
+        let ip = Ipv4Addr::new(10, 0, 0, 9);
+        artnet_packet(&mut state, ip, &p);
+        assert_eq!(state.artnet.len(), 1);
+        assert_eq!(state.hosts[&ip].hostname.as_deref(), Some("Dim"));
+    }
+}

@@ -1,0 +1,71 @@
+# AvaScanPorts
+
+AvaScan for small headless Linux devices, such as the AMX Enzo (i.MX6Q, 32-bit
+ARM, Debian 13). It is the AvaScan scanning engine and interface with a small
+web server in place of the desktop window: you use it in a browser.
+
+What it does is the same as the desktop AvaScan: it finds audio, video,
+lighting and timing devices (Dante, AES67/ST 2110, NMOS, PTP, Art-Net, sACN,
+LLDP, SNMP, VLANs, multicast, ...), has test servers and clients (TCP, UDP,
+WebSocket, MQTT, HTTP, iPerf3, TFTP, NTP, OSC, Syslog, SNMP traps, Modbus,
+OPC UA), a DHCP server and a packet analyzer.
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `crates/avascan-core` | The scanning engine, unchanged from AvaScan |
+| `ui/` | The AvaScan interface; `ui/web.js` talks to the web server |
+| `avascan-web/` | The web server: serves `ui/` and runs the engine's commands (`POST /api/<command>`) |
+| `linux/` | systemd unit and the installer/updater |
+| `build-armv7.sh` | Builds the ARM binary into `dist/` |
+
+## Security
+
+`avascan-web` has no login of its own. It listens on `127.0.0.1:8090` only and
+must sit behind a reverse proxy that does the login and TLS. On the Enzo that
+is the Enzo WebUI: AvaScan opens at `https://<device>:9090/apps/avascan/`, for
+admins only. The service runs as the system user `avascan` with just the
+network capabilities it needs (packet capture, ports below 1024).
+
+## Install and update
+
+On an armhf Debian 13 device, as root:
+
+```sh
+curl -fsSL https://github.com/DHPKE/AvaScanPorts/releases/latest/download/install.sh | sh
+```
+
+Run it again to update: it installs only when the latest release is newer.
+`install.sh --check` says whether an update is out, `install.sh --remove`
+removes it. On the Enzo, use **Install** and **Update** under Apps in the
+WebUI; they run this script.
+
+Every push to `main` builds and tests the code (GitHub Actions) and publishes a
+release with the binary, the unit, the installer and `SHA256SUMS`. The
+installer checks the checksums before it changes anything.
+
+## Building
+
+On Debian 13 amd64 with `gcc-arm-linux-gnueabihf` and the Rust target
+`armv7-unknown-linux-gnueabihf`:
+
+```sh
+./build-armv7.sh        # -> dist/avascan-web-armv7
+cargo test --workspace  # on the build machine (needs libpcap-dev)
+```
+
+Debian 13 armhf uses a 64-bit `time_t`; Rust's `libc` crate still uses the
+32-bit layout on this target, which breaks libpcap's packet headers. The build
+script therefore compiles libpcap itself with the 32-bit layout and links it
+statically, so the device needs no libpcap package.
+
+For a local look at the interface with sample data, serve `ui/` with any web
+server and open `index.html`.
+
+## Keeping up with AvaScan
+
+`crates/avascan-core` and `ui/` come from AvaScan (commit `ea7cc29`). To take
+newer AvaScan changes, copy those two folders over again and keep the two
+port-specific changes in `ui/`: the file `web.js` and the backend choice at
+the top of `app.js`.

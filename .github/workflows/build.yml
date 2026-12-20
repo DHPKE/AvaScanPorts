@@ -1,0 +1,86 @@
+name: Build
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Lint and test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libpcap-dev
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: sh -n linux/install.sh && sh -n build-armv7.sh
+
+  armv7:
+    name: Build for armhf (Debian 13)
+    needs: check
+    runs-on: ubuntu-24.04
+    # the same Debian release as the devices, so the C library matches
+    container: debian:trixie
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the cross compiler
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl xz-utils make flex bison \
+            gcc gcc-arm-linux-gnueabihf libc6-dev-armhf-cross binutils-arm-linux-gnueabihf
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: armv7-unknown-linux-gnueabihf
+      - uses: Swatinem/rust-cache@v2
+      - run: ./build-armv7.sh
+      - name: Version and checksums
+        run: |
+          echo "r${{ github.run_number }}-$(echo ${{ github.sha }} | cut -c1-7)" > dist/VERSION
+          cp linux/install.sh dist/
+          cd dist && sha256sum VERSION avascan-web-armv7 avascan-web.service install.sh > SHA256SUMS && cat SHA256SUMS VERSION
+      - uses: actions/upload-artifact@v4
+        with:
+          name: avascan-web-armv7
+          if-no-files-found: error
+          path: dist/*
+
+  # Every push to main publishes a release; devices install and update from
+  # https://github.com/DHPKE/AvaScanPorts/releases/latest
+  release:
+    name: Publish release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: armv7
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: avascan-web-armv7
+          path: dist
+      - name: Publish
+        run: |
+          version=$(cat dist/VERSION)
+          gh release create "r${{ github.run_number }}" dist/* --target "$GITHUB_SHA" --latest \
+            --title "AvaScan web edition $version" \
+            --notes "Built from $GITHUB_SHA. Install or update on the device: \`curl -fsSL https://github.com/$GH_REPO/releases/latest/download/install.sh | sudo sh\`"

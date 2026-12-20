@@ -1,0 +1,78 @@
+#!/bin/sh
+# Installs or updates the AvaScan web edition from the latest release of
+# DHPKE/AvaScanPorts, on 32-bit ARM Debian 13 (armhf), as root.
+#
+#   install.sh            install, or update when a newer build is out
+#   install.sh --check    only say whether an update is available
+#   install.sh --remove   stop and remove it
+#
+# It runs as the system user "avascan" with only the network capabilities it
+# needs, and listens on 127.0.0.1:8090: put it behind a reverse proxy with a
+# login (the Enzo WebUI does this at https://<device>:9090/apps/avascan/).
+set -eu
+REPO=${AVASCAN_REPO:-DHPKE/AvaScanPorts}
+BASE=https://github.com/$REPO/releases/latest/download
+BIN=/usr/local/bin/avascan-web
+UNIT=/etc/systemd/system/avascan-web.service
+VERFILE=/usr/local/share/avascan-web/VERSION
+
+say() { echo "==> $*"; }
+die() { echo "error: $*" >&2; exit 1; }
+installed_version() { cat "$VERFILE" 2>/dev/null || echo none; }
+
+[ "$(id -u)" = 0 ] || die "run as root"
+
+if [ "${1:-}" = "--remove" ]; then
+  say "Removing AvaScan"
+  systemctl disable --now avascan-web.service 2>/dev/null || true
+  rm -f "$UNIT" "$BIN"
+  rm -rf "$(dirname "$VERFILE")" /var/lib/avascan
+  systemctl daemon-reload
+  id avascan >/dev/null 2>&1 && userdel avascan
+  say "AvaScan removed"
+  exit 0
+fi
+
+arch=$(dpkg --print-architecture 2>/dev/null || uname -m)
+case "$arch" in armhf|armv7l) ;; *) die "builds are published for armhf only, this is $arch" ;; esac
+command -v curl >/dev/null || die "curl is needed"
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+fetch() { curl -fsSL --retry 3 -o "$tmp/$1" "$BASE/$1" || die "cannot download $BASE/$1"; }
+
+fetch VERSION
+latest=$(cat "$tmp/VERSION")
+current=$(installed_version)
+if [ "${1:-}" = "--check" ]; then
+  if [ "$latest" = "$current" ]; then echo "up to date ($current)"; else echo "update available: $current -> $latest"; fi
+  exit 0
+fi
+if [ "$latest" = "$current" ] && [ -x "$BIN" ]; then
+  say "AvaScan is up to date ($current)"
+  exit 0
+fi
+
+say "Downloading AvaScan $latest"
+fetch SHA256SUMS
+fetch avascan-web-armv7
+fetch avascan-web.service
+(cd "$tmp" && grep -E ' (VERSION|avascan-web-armv7|avascan-web.service)$' SHA256SUMS | sha256sum -c --quiet) ||
+  die "checksum mismatch - nothing was changed"
+
+if ! id avascan >/dev/null 2>&1; then
+  say "Creating the system user avascan"
+  useradd --system --no-create-home --home-dir /var/lib/avascan --shell /usr/sbin/nologin avascan
+fi
+was_running=no
+systemctl is-active --quiet avascan-web.service && was_running=yes
+install -m 0755 "$tmp/avascan-web-armv7" "$BIN"
+install -m 0644 "$tmp/avascan-web.service" "$UNIT"
+install -d -m 0755 "$(dirname "$VERFILE")"
+install -m 0644 "$tmp/VERSION" "$VERFILE"
+systemctl daemon-reload
+systemctl enable --quiet avascan-web.service
+if [ "$current" = none ] || [ "$was_running" = yes ]; then
+  systemctl restart avascan-web.service
+fi
+say "AvaScan $latest installed (was: $current)"

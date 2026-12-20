@@ -1,0 +1,388 @@
+//! Thread-safe store of everything discovered, and its rendering into
+//! table snapshots for the user interface.
+
+use crate::analyzer::Analyzer;
+use crate::diagnostics::{self, Watch};
+use crate::limits::Capped;
+use crate::protocols::{ptp::Version, vendor};
+use crate::records::*;
+use serde::Serialize;
+use std::collections::{BTreeMap, VecDeque};
+use std::net::Ipv4Addr;
+use std::sync::{Mutex, MutexGuard};
+use std::time::Instant;
+
+const MAX_EVENTS: usize = 500;
+
+/// Everything discovered so far, keyed for de-duplication.
+#[derive(Default)]
+pub struct State {
+    pub hosts: BTreeMap<Ipv4Addr, Host>,
+    pub services: BTreeMap<(Ipv4Addr, u16), Service>,
+    pub ndi: BTreeMap<String, NdiSource>,
+    pub dhcp: BTreeMap<[u8; 6], DhcpClient>,
+    pub vendors: BTreeMap<(&'static str, String), VendorDevice>,
+    pub mdns: BTreeMap<String, MdnsService>,
+    pub dante: BTreeMap<String, DanteDevice>,
+    pub nmos: BTreeMap<String, NmosNode>,
+    pub streams: BTreeMap<(Ipv4Addr, u16), Stream>,
+    pub ptp: BTreeMap<(Version, u8, String), PtpClock>,
+    pub artnet: BTreeMap<(Ipv4Addr, u8), ArtNetNode>,
+    pub sacn: BTreeMap<String, SacnSource>,
+    pub universes: BTreeMap<(&'static str, u16, Ipv4Addr), Universe>,
+    pub lldp: BTreeMap<(String, String), LldpNeighbor>,
+    pub snmp: BTreeMap<Ipv4Addr, SnmpAgent>,
+    pub connections: Vec<Connection>,
+    pub multicast: BTreeMap<Ipv4Addr, MulticastGroup>,
+    pub vlans: BTreeMap<u16, Vlan>,
+    pub protocols: BTreeMap<&'static str, ProtocolStat>,
+    pub events: VecDeque<Event>,
+    pub issues: BTreeMap<(&'static str, String), Issue>,
+    pub watch: Watch,
+    pub capture_status: String,
+    /// True while packet capture feeds UDP protocol data (listeners then stay passive).
+    pub capture_active: bool,
+}
+
+impl State {
+    /// Returns the host for `ip`, creating it, and records how it was found.
+    /// `None` once the table is full and `ip` is not in it.
+    pub fn host(&mut self, ip: Ipv4Addr, source: &'static str) -> Option<&mut Host> {
+        if !self.hosts.admits(&ip) {
+            return None;
+        }
+        let host = self.hosts.entry(ip).or_insert_with(|| Host::new(ip));
+        host.sources.insert(source);
+        host.last_seen = Instant::now();
+        Some(host)
+    }
+
+    /// Records the name a host goes by, unless it already has one.
+    pub fn name_host(&mut self, ip: Ipv4Addr, source: &'static str, name: &str) {
+        if let Some(host) = self.host(ip, source).filter(|_| !name.is_empty()) {
+            host.hostname.get_or_insert_with(|| name.to_string());
+        }
+    }
+
+    /// Records the MAC answering for `ip`, noting a conflict with an earlier one.
+    pub fn host_mac(&mut self, ip: Ipv4Addr, mac: [u8; 6], source: &'static str) {
+        let previous = self.hosts.get(&ip).and_then(|h| h.mac);
+        self.watch.address_seen(ip, previous, mac);
+        if let Some(host) = self.host(ip, source) {
+            host.mac = Some(mac);
+        }
+    }
+
+    /// Appends a line to the activity log.
+    pub fn log(&mut self, level: &'static str, message: impl Into<String>) {
+        if self.events.len() == MAX_EVENTS {
+            self.events.pop_back();
+        }
+        self.events.push_front(Event {
+            at: Instant::now(),
+            level,
+            message: message.into(),
+        });
+    }
+
+    /// Closes the rate measurement window on every meter.
+    pub fn tick(&mut self, secs: f64) {
+        let meters = self
+            .protocols
+            .values_mut()
+            .map(|p| &mut p.meter)
+            .chain(self.multicast.values_mut().map(|g| &mut g.meter))
+            .chain(self.vlans.values_mut().map(|v| &mut v.meter))
+            .chain(self.universes.values_mut().map(|u| &mut u.meter))
+            .chain(std::iter::once(&mut self.watch.broadcast));
+        for meter in meters {
+            meter.tick(secs);
+        }
+        let total = self
+            .protocols
+            .values()
+            .map(|p| p.meter.bytes)
+            .sum::<u64>()
+            .max(1) as f64;
+        for p in self.protocols.values_mut() {
+            p.share = p.meter.bytes as f64 / total;
+        }
+        self.rank_ptp_masters();
+        self.describe_multicast();
+        diagnostics::update(self);
+    }
+
+    /// Names what each multicast group carries, preferring announced SDP.
+    fn describe_multicast(&mut self) {
+        use crate::protocols::media;
+        for group in self.multicast.values_mut() {
+            let same_group = || self.streams.values().filter(|s| s.group == group.group);
+            let announced = same_group()
+                .find(|s| s.port == group.port)
+                .or_else(|| same_group().next());
+            if let Some(port) = announced.and_then(|s| s.port) {
+                group.port = Some(port); // The announced media port beats whichever port was seen first.
+            }
+            group.content = match announced {
+                Some(s) => format!(
+                    "{} · {} ({})",
+                    media::essence_from_sdp(&s.encoding),
+                    s.format,
+                    s.name
+                ),
+                None if group.meter.packets == 0 => "IGMP membership only".to_string(),
+                None => media::guess(
+                    group.protocol,
+                    group.hint,
+                    group.meter.packets_per_sec,
+                    group.avg_payload(),
+                ),
+            };
+        }
+    }
+
+    /// Marks the best grandmaster of each PTP version and domain, as the BMCA would.
+    fn rank_ptp_masters(&mut self) {
+        let mut best: BTreeMap<(Version, u8), (String, crate::protocols::ptp::GrandmasterInfo)> =
+            BTreeMap::new();
+        for clock in self.ptp.values().filter(|c| c.is_grandmaster()) {
+            let gm = clock.grandmaster.clone().unwrap_or_default();
+            let entry = best
+                .entry((clock.version, clock.domain))
+                .or_insert((clock.clock_id.clone(), gm.clone()));
+            if gm.bmca_cmp(&entry.1).is_lt() {
+                *entry = (clock.clock_id.clone(), gm);
+            }
+        }
+        for clock in self.ptp.values_mut() {
+            clock.best_master = best
+                .get(&(clock.version, clock.domain))
+                .is_some_and(|(id, _)| *id == clock.clock_id);
+        }
+    }
+
+    /// Forgets everything discovered.
+    pub fn clear(&mut self) {
+        let capture_since = self.watch.capture_since;
+        *self = State {
+            capture_status: std::mem::take(&mut self.capture_status),
+            capture_active: self.capture_active,
+            ..State::default()
+        };
+        self.watch.capture_since = capture_since;
+    }
+}
+
+/// Shared, lock-protected inventory.
+#[derive(Default)]
+pub struct Inventory {
+    state: Mutex<State>,
+    /// Records the packets of one device; has its own lock, so decoding never holds up discovery.
+    pub analyzer: Analyzer,
+}
+
+impl Inventory {
+    /// Locks the inventory for reading or updating.
+    pub fn lock(&self) -> MutexGuard<'_, State> {
+        // A panicking worker must not take the whole UI down with it.
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Convenience wrapper for logging from workers.
+    pub fn log(&self, level: &'static str, message: impl Into<String>) {
+        self.lock().log(level, message);
+    }
+
+    /// Renders every table for the user interface.
+    pub fn tables(&self) -> Vec<Table> {
+        let s = self.lock();
+        let now = Instant::now();
+        let vendor_tables = vendor::ALL.iter().map(|p| {
+            let devices = s.vendors.values().filter(|d| d.protocol == p.name);
+            Table::new(p.id, p.name, devices, now)
+        });
+        let mut tables = vec![
+            Table::new("issues", "Issues", s.issues.values(), now),
+            Table::new("hosts", "Devices", s.hosts.values(), now),
+            Table::new("services", "Services & Ports", s.services.values(), now),
+            Table::new("ndi", "NDI", s.ndi.values(), now),
+            Table::new("dante", "Dante", s.dante.values(), now),
+            Table::new("nmos", "NMOS", s.nmos.values(), now),
+            Table::new("streams", "AES67 / SAP", s.streams.values(), now),
+            Table::new("ptp", "PTP Clocks", s.ptp.values(), now),
+            Table::new("artnet", "Art-Net", s.artnet.values(), now),
+            Table::new("sacn", "sACN", s.sacn.values(), now),
+            Table::new("universes", "DMX Universes", s.universes.values(), now),
+            Table::new("mdns", "mDNS Services", s.mdns.values(), now),
+            Table::new("lldp", "LLDP Neighbors", s.lldp.values(), now),
+            Table::new("dhcp", "DHCP", s.dhcp.values(), now),
+            Table::new("snmp", "SNMP Agents", s.snmp.values(), now),
+            Table::new("multicast", "Multicast", s.multicast.values(), now),
+            Table::new("vlans", "VLANs & Trunks", s.vlans.values(), now),
+            Table::new("protocols", "Protocols", s.protocols.values(), now),
+            Table::new("connections", "Connections", s.connections.iter(), now),
+            Table::new("events", "Activity", s.events.iter(), now),
+        ];
+        tables.extend(vendor_tables);
+        tables
+    }
+
+    /// Devices on the network `ip`/`prefix`: the hosts found there, joined
+    /// by MAC address with the DHCP clients asking for an address on it.
+    pub fn network_table(&self, ip: Ipv4Addr, prefix: u8) -> Table {
+        let s = self.lock();
+        let mask = crate::util::netmask(prefix);
+        let on_network = |a: Ipv4Addr| u32::from(a) & mask == u32::from(ip) & mask;
+        let mut clients: BTreeMap<_, _> = s
+            .dhcp
+            .iter()
+            .filter(|(_, c)| c.address.is_none_or(on_network))
+            .collect();
+        let mut devices: Vec<_> = s
+            .hosts
+            .values()
+            .filter(|h| on_network(h.ip))
+            .map(|h| {
+                let client = h.mac.and_then(|mac| clients.remove(&mac));
+                NetworkDevice::new(Some(h), client)
+            })
+            .collect();
+        devices.extend(
+            clients
+                .into_values()
+                .map(|c| NetworkDevice::new(None, Some(c))),
+        );
+        Table::new(
+            "dhcp-network",
+            "Devices on This Network",
+            devices.iter(),
+            Instant::now(),
+        )
+    }
+
+    /// Current packet capture status message.
+    pub fn capture_status(&self) -> String {
+        self.lock().capture_status.clone()
+    }
+}
+
+/// A rendered table.
+#[derive(Debug, Clone, Serialize)]
+pub struct Table {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub columns: &'static [&'static str],
+    pub rows: Vec<TableRow>,
+}
+
+/// A rendered row.
+#[derive(Debug, Clone, Serialize)]
+pub struct TableRow {
+    pub cells: Vec<String>,
+    pub highlight: bool,
+    pub links: Vec<Link>,
+}
+
+impl Table {
+    fn new<'a, R: Row + 'a>(
+        id: &'static str,
+        title: &'static str,
+        records: impl Iterator<Item = &'a R>,
+        now: Instant,
+    ) -> Self {
+        let rows = records
+            .map(|r| TableRow {
+                cells: r.cells(now),
+                highlight: r.highlight(),
+                links: r.links(),
+            })
+            .collect();
+        Self {
+            id,
+            title,
+            columns: R::COLUMNS,
+            rows,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocols::ptp::GrandmasterInfo;
+
+    fn clock(id: &str, priority1: u8) -> PtpClock {
+        PtpClock {
+            version: Version::V2,
+            domain: 0,
+            clock_id: id.into(),
+            ip: None,
+            is_master: true,
+            grandmaster: Some(GrandmasterInfo {
+                identity: id.into(),
+                priority1,
+                ..Default::default()
+            }),
+            sync_interval: None,
+            best_master: false,
+            last_seen: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn ranks_best_master_per_domain() {
+        let mut s = State::default();
+        for (id, p1) in [("a", 128), ("b", 100)] {
+            s.ptp.insert((Version::V2, 0, id.into()), clock(id, p1));
+        }
+        s.tick(1.0);
+        assert!(!s.ptp[&(Version::V2, 0, "a".into())].best_master);
+        assert!(s.ptp[&(Version::V2, 0, "b".into())].best_master);
+    }
+
+    #[test]
+    fn renders_tables() {
+        let inv = Inventory::default();
+        inv.lock().host(Ipv4Addr::new(10, 0, 0, 1), "ARP");
+        let hosts = inv.tables().into_iter().find(|t| t.id == "hosts").unwrap();
+        assert_eq!(hosts.rows[0].cells[0], "10.0.0.1");
+        assert_eq!(hosts.rows[0].cells.len(), hosts.columns.len());
+    }
+
+    #[test]
+    fn lists_devices_on_a_network() {
+        let inv = Inventory::default();
+        {
+            let mut s = inv.lock();
+            s.host_mac(Ipv4Addr::new(10, 0, 0, 5), [1; 6], "ARP");
+            s.host(Ipv4Addr::new(192, 168, 1, 5), "ARP");
+            let client = |mac, address, state| DhcpClient {
+                mac,
+                hostname: "dev".into(),
+                vendor: String::new(),
+                last_message: "",
+                address,
+                server: None,
+                state,
+                last_seen: Instant::now(),
+            };
+            s.dhcp.insert(
+                [1; 6],
+                client([1; 6], Some(Ipv4Addr::new(10, 0, 0, 5)), "Leased"),
+            );
+            s.dhcp.insert([2; 6], client([2; 6], None, "Waiting"));
+            s.dhcp.insert(
+                [3; 6],
+                client([3; 6], Some(Ipv4Addr::new(172, 16, 0, 9)), "Leased"),
+            );
+        }
+        let table = inv.network_table(Ipv4Addr::new(10, 0, 0, 1), 24);
+        let rows: Vec<_> = table
+            .rows
+            .iter()
+            .map(|r| (r.cells[0].as_str(), r.cells[3].as_str()))
+            .collect();
+        assert_eq!(rows, [("10.0.0.5", "Leased"), ("", "Waiting")]);
+        assert!(table.rows[1].highlight);
+    }
+}

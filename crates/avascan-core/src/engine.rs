@@ -1,0 +1,195 @@
+//! Starts and stops scans and produces snapshots for the user interface.
+
+use crate::analyzer::{PacketDetail, PacketList, Query};
+use crate::dhcp_server::{DhcpConfig, DhcpServer};
+use crate::inventory::{Inventory, Table};
+use crate::net::{self, NetInterface};
+use crate::protocols::snmp::MAX_COMMUNITY;
+use crate::workers::{self, Ctx};
+use serde::{Deserialize, Serialize};
+use std::net::Ipv4Addr;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Instant;
+
+/// User-selectable scan settings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanOptions {
+    /// Send probes (subnet sweep, ArtPoll, SNMP). When false, only listen.
+    pub active_probing: bool,
+    /// SNMPv2c read community.
+    pub snmp_community: String,
+}
+
+impl Default for ScanOptions {
+    fn default() -> Self {
+        Self {
+            active_probing: true,
+            snmp_community: "public".into(),
+        }
+    }
+}
+
+/// Everything the user interface shows, at one moment.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub scanning: bool,
+    pub interface: Option<NetInterface>,
+    pub elapsed_secs: u64,
+    pub capture_status: String,
+    /// Settings of the running DHCP server, if one is running.
+    pub dhcp: Option<DhcpConfig>,
+    pub tables: Vec<Table>,
+}
+
+struct Session {
+    ctx: Ctx,
+    started: Instant,
+    handles: Vec<JoinHandle<()>>,
+}
+
+/// The scanner. Cheap to share; all methods take `&self`.
+#[derive(Default)]
+pub struct Engine {
+    inventory: Arc<Inventory>,
+    session: Mutex<Option<Session>>,
+    dhcp: Mutex<Option<DhcpServer>>,
+}
+
+impl Engine {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Interfaces a scan can run on.
+    pub fn interfaces(&self) -> Vec<NetInterface> {
+        net::interfaces()
+    }
+
+    /// Starts scanning on the interface named `name`, stopping any running scan.
+    pub fn start(&self, name: &str, options: ScanOptions) -> Result<(), String> {
+        let iface = net::interfaces()
+            .into_iter()
+            .find(|i| i.name == name)
+            .ok_or_else(|| format!("Interface {name} is not available"))?;
+        if options.snmp_community.len() > MAX_COMMUNITY {
+            return Err(format!(
+                "The SNMP community can be at most {MAX_COMMUNITY} characters"
+            ));
+        }
+        self.stop();
+        {
+            let mut state = self.inventory.lock();
+            state.capture_status = "Starting".into();
+            state.log("Info", format!("Scan started on {}", iface.label));
+        }
+        let ctx = Ctx::new(self.inventory.clone(), iface, options);
+        let handles = workers::start_all(&ctx);
+        *lock(&self.session) = Some(Session {
+            ctx,
+            started: Instant::now(),
+            handles,
+        });
+        Ok(())
+    }
+
+    /// Stops the running scan. Workers wind down in the background.
+    pub fn stop(&self) {
+        let Some(session) = lock(&self.session).take() else {
+            return;
+        };
+        session.ctx.stop();
+        self.inventory.log("Info", "Scan stopped");
+        std::thread::spawn(move || session.handles.into_iter().for_each(|h| drop(h.join())));
+    }
+
+    /// Forgets all results.
+    pub fn clear(&self) {
+        self.inventory.lock().clear();
+    }
+
+    /// Renders the current state.
+    pub fn snapshot(&self) -> Snapshot {
+        let session = lock(&self.session);
+        let interface = session.as_ref().map(|s| s.ctx.iface.clone());
+        let dhcp = lock(&self.dhcp).as_ref().map(|d| d.config.clone());
+        // The DHCP server's network, or else the one being scanned.
+        let network = dhcp
+            .as_ref()
+            .map(|d| (d.server_ip, d.prefix))
+            .or(interface.as_ref().map(|i| (i.ipv4, i.prefix)));
+        let mut tables = self.inventory.tables();
+        tables.extend(network.map(|(ip, prefix)| self.inventory.network_table(ip, prefix)));
+        Snapshot {
+            scanning: session.is_some(),
+            interface,
+            elapsed_secs: session
+                .as_ref()
+                .map_or(0, |s| s.started.elapsed().as_secs()),
+            capture_status: self.inventory.capture_status(),
+            dhcp,
+            tables,
+        }
+    }
+
+    /// Starts recording the packets of the device at `ip` for analysis, or
+    /// stops and forgets them when `ip` is `None`. Packets arrive while a scan
+    /// is capturing.
+    pub fn analyze(&self, ip: Option<Ipv4Addr>) {
+        let mac = ip.and_then(|ip| self.inventory.lock().hosts.get(&ip)?.mac);
+        self.inventory.analyzer.focus(ip, mac);
+    }
+
+    /// Pauses or resumes recording for the analyzer.
+    pub fn pause_analysis(&self, paused: bool) {
+        self.inventory.analyzer.pause(paused);
+    }
+
+    /// Forgets the packets recorded for the analyzer.
+    pub fn clear_packets(&self) {
+        self.inventory.analyzer.clear();
+    }
+
+    /// The newest recorded packets matching `query`.
+    pub fn packets(&self, query: &Query) -> PacketList {
+        self.inventory.analyzer.list(query)
+    }
+
+    /// One recorded packet, decoded.
+    pub fn packet(&self, id: u64) -> Option<PacketDetail> {
+        self.inventory.analyzer.detail(id)
+    }
+
+    /// Starts the DHCP server, replacing any running one.
+    pub fn start_dhcp(&self, config: DhcpConfig) -> Result<(), String> {
+        self.stop_dhcp();
+        let iface = net::interfaces()
+            .into_iter()
+            .find(|i| i.name == config.interface)
+            .ok_or_else(|| format!("Interface {} is not available", config.interface))?;
+        let server = DhcpServer::start(self.inventory.clone(), &iface, config)?;
+        *lock(&self.dhcp) = Some(server);
+        Ok(())
+    }
+
+    /// Stops the DHCP server.
+    pub fn stop_dhcp(&self) {
+        if let Some(server) = lock(&self.dhcp).take() {
+            server.stop();
+            self.inventory.log("Info", "DHCP server stopped");
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.stop();
+        self.stop_dhcp();
+    }
+}

@@ -1,0 +1,347 @@
+//! AvaScan web edition: the AvaScan interface and engine for devices without a
+//! desktop. It serves the same `ui/` folder as the desktop app and answers the
+//! same commands, as `POST /api/<command>` with the arguments as a JSON object.
+//!
+//! It has no login of its own, so it listens on 127.0.0.1 by default: put it
+//! behind a reverse proxy that does authentication and TLS.
+
+use avascan_core::analyzer::Query;
+use avascan_core::tools::{Kind, Outgoing, ToolConfig};
+use avascan_core::{DhcpConfig, Engine, ScanOptions, Tools};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use serde_json::{json, Map, Value};
+use std::io::Read;
+use std::net::Ipv4Addr;
+use std::sync::Arc;
+use tiny_http::{Header, Method, Request, Response, Server};
+
+const DEFAULT_LISTEN: &str = "127.0.0.1:8090";
+/// Command arguments are small; anything bigger is refused.
+const MAX_BODY: u64 = 64 * 1024;
+/// Requests handled at the same time; more wait in the queue.
+const WORKERS: usize = 4;
+
+/// The interface files, built into the program.
+const FILES: [(&str, &[u8], &str); 8] = [
+    (
+        "index.html",
+        include_bytes!("../../ui/index.html"),
+        "text/html; charset=utf-8",
+    ),
+    (
+        "app.js",
+        include_bytes!("../../ui/app.js"),
+        "text/javascript; charset=utf-8",
+    ),
+    (
+        "analyzer.js",
+        include_bytes!("../../ui/analyzer.js"),
+        "text/javascript; charset=utf-8",
+    ),
+    (
+        "sections.js",
+        include_bytes!("../../ui/sections.js"),
+        "text/javascript; charset=utf-8",
+    ),
+    (
+        "tools.js",
+        include_bytes!("../../ui/tools.js"),
+        "text/javascript; charset=utf-8",
+    ),
+    (
+        "web.js",
+        include_bytes!("../../ui/web.js"),
+        "text/javascript; charset=utf-8",
+    ),
+    (
+        "styles.css",
+        include_bytes!("../../ui/styles.css"),
+        "text/css; charset=utf-8",
+    ),
+    ("icon.png", include_bytes!("../../ui/icon.png"), "image/png"),
+];
+
+struct App {
+    engine: Engine,
+    tools: Tools,
+}
+
+fn main() {
+    let listen = match parse_args(std::env::args().skip(1)) {
+        Ok(listen) => listen,
+        Err(message) => {
+            eprintln!("{message}");
+            std::process::exit(2);
+        }
+    };
+    let server = match Server::http(&listen) {
+        Ok(server) => Arc::new(server),
+        Err(err) => {
+            eprintln!("Cannot listen on {listen}: {err}");
+            std::process::exit(1);
+        }
+    };
+    eprintln!("AvaScan web edition on http://{listen}/");
+    let app = Arc::new(App {
+        engine: Engine::new(),
+        tools: Tools::default(),
+    });
+    let workers: Vec<_> = (0..WORKERS)
+        .map(|_| {
+            let (server, app) = (server.clone(), app.clone());
+            std::thread::spawn(move || {
+                for request in server.incoming_requests() {
+                    handle(&app, request);
+                }
+            })
+        })
+        .collect();
+    for worker in workers {
+        let _ = worker.join();
+    }
+}
+
+fn parse_args(mut args: impl Iterator<Item = String>) -> Result<String, String> {
+    let mut listen = DEFAULT_LISTEN.to_string();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--listen" => listen = args.next().ok_or("--listen needs an address:port")?,
+            "--help" | "-h" => {
+                return Err(format!(
+                    "Usage: avascan-web [--listen ADDRESS:PORT]   (default {DEFAULT_LISTEN})"
+                ))
+            }
+            _ => return Err(format!("Unknown argument {arg}; see --help")),
+        }
+    }
+    Ok(listen)
+}
+
+fn handle(app: &App, mut request: Request) {
+    let path = request.url().split('?').next().unwrap_or("").to_string();
+    let response = match (request.method(), path.strip_prefix("/api/")) {
+        (Method::Post, Some(command)) => {
+            let command = command.to_string();
+            match read_args(&mut request) {
+                Ok(args) => match run(app, &command, &args) {
+                    Ok(value) => json_response(200, &value),
+                    Err(message) => json_response(400, &Value::String(message)),
+                },
+                Err(message) => json_response(400, &Value::String(message)),
+            }
+        }
+        (_, Some(_)) => json_response(405, &json!("Use POST")),
+        (Method::Get | Method::Head, None) => static_file(&path),
+        _ => json_response(405, &json!("Method not allowed")),
+    };
+    let _ = request.respond(response);
+}
+
+/// The JSON object in the body. Only `application/json` is accepted, so a web
+/// page elsewhere cannot send commands with a plain form post.
+fn read_args(request: &mut Request) -> Result<Map<String, Value>, String> {
+    let is_json = request
+        .headers()
+        .iter()
+        .any(|h| h.field.equiv("Content-Type") && h.value.as_str().starts_with("application/json"));
+    if !is_json {
+        return Err("Send the arguments as application/json".into());
+    }
+    let mut body = Vec::new();
+    request
+        .as_reader()
+        .take(MAX_BODY + 1)
+        .read_to_end(&mut body)
+        .map_err(|e| e.to_string())?;
+    if body.len() as u64 > MAX_BODY {
+        return Err("Request too large".into());
+    }
+    if body.is_empty() {
+        return Ok(Map::new());
+    }
+    match serde_json::from_slice(&body) {
+        Ok(Value::Object(args)) => Ok(args),
+        Ok(_) => Err("The arguments must be a JSON object".into()),
+        Err(err) => Err(format!("Invalid JSON: {err}")),
+    }
+}
+
+/// Runs one of the desktop app's commands; the names and arguments are the same.
+fn run(app: &App, command: &str, args: &Map<String, Value>) -> Result<Value, String> {
+    let (engine, tools) = (&app.engine, &app.tools);
+    match command {
+        "interfaces" => to_json(engine.interfaces()),
+        "start_scan" => {
+            let name: String = arg(args, "interface")?;
+            engine.start(&name, arg::<ScanOptions>(args, "options")?)?;
+            Ok(Value::Null)
+        }
+        "stop_scan" => {
+            engine.stop();
+            Ok(Value::Null)
+        }
+        "clear_results" => {
+            engine.clear();
+            Ok(Value::Null)
+        }
+        "start_dhcp" => {
+            engine.start_dhcp(arg::<DhcpConfig>(args, "config")?)?;
+            Ok(Value::Null)
+        }
+        "stop_dhcp" => {
+            engine.stop_dhcp();
+            Ok(Value::Null)
+        }
+        "snapshot" => to_json(engine.snapshot()),
+        "analyzer_focus" => {
+            engine.analyze(arg::<Option<Ipv4Addr>>(args, "ip")?);
+            Ok(Value::Null)
+        }
+        "analyzer_pause" => {
+            engine.pause_analysis(arg(args, "paused")?);
+            Ok(Value::Null)
+        }
+        "analyzer_clear" => {
+            engine.clear_packets();
+            Ok(Value::Null)
+        }
+        "analyzer_packets" => to_json(engine.packets(&arg::<Query>(args, "query")?)),
+        "analyzer_packet" => to_json(engine.packet(arg(args, "id")?)),
+        "tool_start" => {
+            tools.start(arg::<ToolConfig>(args, "config")?)?;
+            Ok(Value::Null)
+        }
+        "tool_stop" => {
+            tools.stop(arg::<Kind>(args, "kind")?);
+            Ok(Value::Null)
+        }
+        "tool_send" => {
+            tools.send(
+                arg::<Kind>(args, "kind")?,
+                arg::<Outgoing>(args, "message")?,
+            )?;
+            Ok(Value::Null)
+        }
+        "tool_clear_log" => {
+            tools.clear_log();
+            Ok(Value::Null)
+        }
+        "tools" => Ok(json!({
+            "running": tools.status(),
+            "log": tools.log_since(arg(args, "since")?),
+        })),
+        _ => Err(format!("Unknown command {command}")),
+    }
+}
+
+/// One argument; a missing one reads as `null`, which suits optional values.
+fn arg<T: DeserializeOwned>(args: &Map<String, Value>, name: &str) -> Result<T, String> {
+    let value = args.get(name).cloned().unwrap_or(Value::Null);
+    serde_json::from_value(value).map_err(|e| format!("Argument {name}: {e}"))
+}
+
+fn to_json(value: impl Serialize) -> Result<Value, String> {
+    serde_json::to_value(value).map_err(|e| e.to_string())
+}
+
+fn json_response(status: u16, value: &Value) -> Response<std::io::Cursor<Vec<u8>>> {
+    Response::from_data(value.to_string())
+        .with_status_code(status)
+        .with_header(header("Content-Type", "application/json"))
+        .with_header(header("Cache-Control", "no-store"))
+}
+
+fn static_file(path: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+    let name = match path.trim_start_matches('/') {
+        "" => "index.html",
+        name => name,
+    };
+    match FILES.iter().find(|(file, _, _)| *file == name) {
+        Some((file, bytes, mime)) => Response::from_data(if *file == "index.html" {
+            mark_web(bytes)
+        } else {
+            bytes.to_vec()
+        })
+        .with_header(header("Content-Type", mime))
+        .with_header(header("Cache-Control", "no-cache"))
+        .with_header(header("X-Content-Type-Options", "nosniff"))
+        .with_header(header("Referrer-Policy", "no-referrer")),
+        None => Response::from_string("Not found").with_status_code(404),
+    }
+}
+
+/// Tells the interface to talk to this server (see `ui/web.js`).
+fn mark_web(index: &[u8]) -> Vec<u8> {
+    String::from_utf8_lossy(index)
+        .replacen(
+            "<head>",
+            "<head>\n  <meta name=\"avascan-backend\" content=\"web\">",
+            1,
+        )
+        .into_bytes()
+}
+
+fn header(name: &str, value: &str) -> Header {
+    Header::from_bytes(name, value).expect("valid header")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(value: Value) -> Map<String, Value> {
+        match value {
+            Value::Object(map) => map,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn reads_arguments() {
+        let a = args(json!({ "since": 7, "ip": "10.0.0.5" }));
+        assert_eq!(arg::<u64>(&a, "since").unwrap(), 7);
+        assert_eq!(
+            arg::<Option<Ipv4Addr>>(&a, "ip").unwrap(),
+            Some(Ipv4Addr::new(10, 0, 0, 5))
+        );
+        assert_eq!(arg::<Option<Ipv4Addr>>(&a, "missing").unwrap(), None);
+        assert!(arg::<u64>(&a, "missing").is_err());
+        assert!(arg::<u64>(&a, "ip").is_err());
+    }
+
+    #[test]
+    fn runs_commands() {
+        let app = App {
+            engine: Engine::new(),
+            tools: Tools::default(),
+        };
+        assert!(run(&app, "interfaces", &Map::new()).unwrap().is_array());
+        assert!(run(&app, "snapshot", &Map::new()).unwrap().is_object());
+        let update = run(&app, "tools", &args(json!({ "since": 0 }))).unwrap();
+        assert!(update["running"].is_array() && update["log"].is_array());
+        assert!(run(&app, "start_scan", &args(json!({ "interface": "nope0" }))).is_err());
+        assert!(run(&app, "open_link", &Map::new()).is_err());
+        assert!(run(&app, "rm -rf", &Map::new()).is_err());
+    }
+
+    #[test]
+    fn serves_only_the_interface_files() {
+        assert_eq!(static_file("/").status_code().0, 200);
+        assert!(String::from_utf8(mark_web(FILES[0].1))
+            .unwrap()
+            .contains("avascan-backend"));
+        assert_eq!(static_file("/app.js").status_code().0, 200);
+        assert_eq!(static_file("/preview.js").status_code().0, 404);
+        assert_eq!(static_file("/../Cargo.toml").status_code().0, 404);
+    }
+
+    #[test]
+    fn parses_arguments() {
+        let parse = |a: &[&str]| parse_args(a.iter().map(|s| s.to_string()));
+        assert_eq!(parse(&[]).unwrap(), DEFAULT_LISTEN);
+        assert_eq!(parse(&["--listen", "0.0.0.0:80"]).unwrap(), "0.0.0.0:80");
+        assert!(parse(&["--listen"]).is_err());
+        assert!(parse(&["--bogus"]).is_err());
+    }
+}

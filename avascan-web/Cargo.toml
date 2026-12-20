@@ -1,0 +1,14 @@
+[package]
+name = "avascan-web"
+description = "AvaScan for headless Linux devices: the AvaScan interface served over HTTP"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+avascan-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tiny_http = "0.12"

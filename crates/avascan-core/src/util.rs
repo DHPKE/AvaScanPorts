@@ -1,0 +1,140 @@
+//! Small formatting and byte-reading helpers shared by the protocol parsers.
+
+use std::net::Ipv4Addr;
+use std::time::Duration;
+
+/// Formats bytes as colon-separated lowercase hex, e.g. a MAC address or EUI-64.
+pub fn hex_colon(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// Reads `N` bytes at `offset`. Offsets come from packets, so nothing here may overflow.
+pub fn bytes<const N: usize>(buf: &[u8], offset: usize) -> Option<[u8; N]> {
+    buf.get(offset..offset.checked_add(N)?)?.try_into().ok()
+}
+
+/// Reads a big-endian `u16` at `offset`.
+pub fn be16(buf: &[u8], offset: usize) -> Option<u16> {
+    bytes(buf, offset).map(u16::from_be_bytes)
+}
+
+/// Reads a little-endian `u16` at `offset`.
+pub fn le16(buf: &[u8], offset: usize) -> Option<u16> {
+    bytes(buf, offset).map(u16::from_le_bytes)
+}
+
+/// Reads a big-endian `u32` at `offset`.
+pub fn be32(buf: &[u8], offset: usize) -> Option<u32> {
+    bytes(buf, offset).map(u32::from_be_bytes)
+}
+
+/// Reads an IPv4 address at `offset`.
+pub fn ipv4(buf: &[u8], offset: usize) -> Option<Ipv4Addr> {
+    bytes::<4>(buf, offset).map(Ipv4Addr::from)
+}
+
+/// The subnet mask of a prefix length; anything past /32 counts as /32.
+pub fn netmask(prefix: u8) -> u32 {
+    u32::MAX
+        .checked_shl(32u32.saturating_sub(u32::from(prefix)))
+        .unwrap_or(0)
+}
+
+/// Cuts `text` to at most `max` bytes, on a character boundary, marking the cut.
+pub fn truncate(mut text: String, max: usize) -> String {
+    if text.len() > max {
+        let end = (0..=max)
+            .rev()
+            .find(|&i| text.is_char_boundary(i))
+            .unwrap_or(0);
+        text.truncate(end);
+        text.push('…');
+    }
+    text
+}
+
+/// Reads a NUL-terminated (or NUL-padded) ASCII string from a fixed-size field.
+pub fn c_string(buf: &[u8], offset: usize, len: usize) -> String {
+    let field = buf
+        .get(offset..offset.saturating_add(len).min(buf.len()))
+        .unwrap_or_default();
+    let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    String::from_utf8_lossy(&field[..end]).trim().to_string()
+}
+
+/// Human readable "time since" label, e.g. `4s`, `2m`, `1h`.
+pub fn ago(elapsed: Duration) -> String {
+    let s = elapsed.as_secs();
+    match s {
+        0..=59 => format!("{s}s"),
+        60..=3599 => format!("{}m", s / 60),
+        _ => format!("{}h", s / 3600),
+    }
+}
+
+/// Formats a bit rate using SI units.
+pub fn bitrate(bits_per_sec: f64) -> String {
+    match bits_per_sec {
+        b if b >= 1e9 => format!("{:.2} Gb/s", b / 1e9),
+        b if b >= 1e6 => format!("{:.2} Mb/s", b / 1e6),
+        b if b >= 1e3 => format!("{:.1} kb/s", b / 1e3),
+        b => format!("{b:.0} b/s"),
+    }
+}
+
+/// Formats an uptime given in hundredths of a second (SNMP TimeTicks).
+pub fn timeticks(ticks: u64) -> String {
+    let secs = ticks / 100;
+    let (d, h, m) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60);
+    format!("{d}d {h:02}h {m:02}m")
+}
+
+/// Joins an iterator of displayable items with `", "`.
+pub fn join<I, T>(items: I) -> String
+where
+    I: IntoIterator<Item = T>,
+    T: std::fmt::Display,
+{
+    items
+        .into_iter()
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_values() {
+        assert_eq!(hex_colon(&[0, 0x1d, 0xc1]), "00:1d:c1");
+        assert_eq!(c_string(b"abc\0\0def", 0, 8), "abc");
+        assert_eq!(ago(Duration::from_secs(125)), "2m");
+        assert_eq!(bitrate(1_500_000.0), "1.50 Mb/s");
+        assert_eq!(timeticks(8_640_000 + 360_000), "1d 01h 00m");
+    }
+
+    #[test]
+    fn reads_never_run_past_the_buffer() {
+        assert_eq!(be16(&[1, 2, 3], 1), Some(0x0203));
+        assert_eq!(be16(&[1, 2, 3], 2), None);
+        assert_eq!(be32(&[0; 4], usize::MAX), None);
+        assert_eq!(c_string(b"abc", 1, usize::MAX), "bc");
+    }
+
+    #[test]
+    fn masks_and_truncates() {
+        assert_eq!(netmask(24), 0xffff_ff00);
+        assert_eq!(
+            (netmask(0), netmask(32), netmask(40)),
+            (0, u32::MAX, u32::MAX)
+        );
+        assert_eq!(truncate("häää".into(), 4), "hä…");
+        assert_eq!(truncate("short".into(), 5), "short");
+    }
+}

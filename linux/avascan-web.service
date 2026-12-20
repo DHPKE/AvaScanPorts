@@ -1,0 +1,32 @@
+# AvaScan web edition. It has no login of its own: it listens on 127.0.0.1
+# only, behind a reverse proxy that does authentication and TLS.
+[Unit]
+Description=AvaScan web edition
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/avascan-web --listen 127.0.0.1:8090
+User=avascan
+Group=avascan
+StateDirectory=avascan
+WorkingDirectory=/var/lib/avascan
+# packet capture, PTP/DHCP/test servers on ports below 1024, nothing else
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryMax=400M
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

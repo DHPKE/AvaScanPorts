@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>AvaScan</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <div class="window">
+    <aside class="sidebar">
+      <div class="sidebar-header" data-tauri-drag-region>
+        <div class="brand" data-tauri-drag-region>
+          <img src="icon.png" alt="" class="brand-icon">
+          <span class="brand-name">AvaScan</span>
+        </div>
+      </div>
+      <div class="search sidebar-search" title="Find a section">
+        <svg class="symbol" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg>
+        <input id="nav-search" type="search" placeholder="Search" spellcheck="false" autocomplete="off" aria-label="Search sections">
+      </div>
+      <nav id="nav" class="source-list" aria-label="Sections"></nav>
+      <footer class="sidebar-footer">
+        <span id="capture-dot" class="dot"></span>
+        <span id="capture-status" class="footnote">Packet capture idle</span>
+      </footer>
+    </aside>
+
+    <main class="content">
+      <header class="toolbar" data-tauri-drag-region>
+        <div class="toolbar-title" data-tauri-drag-region>
+          <h1 id="view-title">Overview</h1>
+          <span id="view-subtitle" class="subtitle"></span>
+        </div>
+        <div class="toolbar-items">
+          <label class="popup" title="Network interface">
+            <svg class="symbol" viewBox="0 0 24 24"><path d="M4 7h16v10H4zM8 17v3m8-3v3M7 20h10"/></svg>
+            <select id="interface"></select>
+          </label>
+          <div class="search" title="Filter rows">
+            <svg class="symbol" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg>
+            <input id="filter" type="search" placeholder="Filter" spellcheck="false" autocomplete="off">
+          </div>
+          <button id="clear" class="icon-button" title="Clear results">
+            <svg class="symbol" viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2m-7 0 1 13h8l1-13"/></svg>
+          </button>
+          <button id="settings" class="icon-button" title="Scan options">
+            <svg class="symbol" viewBox="0 0 24 24"><path d="M4 7h10m4 0h2M4 17h4m4 0h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+          </button>
+          <button id="scan" class="button primary">Start Scan</button>
+        </div>
+      </header>
+
+      <section id="view" class="view"></section>
+      <div id="toast" class="toast" role="alert" hidden></div>
+    </main>
+
+    <aside id="inspector" class="inspector" hidden>
+      <header class="inspector-header">
+        <h2 id="inspector-title">Details</h2>
+        <button id="inspector-close" class="icon-button" title="Close">
+          <svg class="symbol" viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17"/></svg>
+        </button>
+      </header>
+      <dl id="inspector-body" class="inspector-body"></dl>
+    </aside>
+  </div>
+
+  <dialog id="options" class="sheet">
+    <form method="dialog">
+      <h2>Scan Options</h2>
+      <div class="form-row">
+        <div>
+          <div class="label">Active probing</div>
+          <div class="footnote">Sweep the subnet, send ArtPoll and query SNMP. Turn off to only listen.</div>
+        </div>
+        <label class="switch"><input id="opt-active" type="checkbox" checked><span></span></label>
+      </div>
+      <div class="form-row">
+        <div>
+          <div class="label">SNMP community</div>
+          <div class="footnote">SNMPv2c read community used for MIB-II queries.</div>
+        </div>
+        <input id="opt-community" class="text-field" value="public" spellcheck="false">
+      </div>
+      <div class="sheet-buttons">
+        <button value="close" class="button primary">Done</button>
+      </div>
+    </form>
+  </dialog>
+  <!-- The DHCP server page, moved into the main view when its section is selected. -->
+  <div id="dhcp-page" class="tool" hidden>
+    <div class="tool-bar">
+      <button id="dhcp-toggle" class="button primary">Start Server</button>
+      <span id="dhcp-status" class="footnote"></span>
+    </div>
+    <p class="footnote tool-hint">Hands out addresses to devices waiting for DHCP. Only run it on networks without a DHCP server. Requests show up under Infrastructure › DHCP.</p>
+    <div class="form-grid">
+      <label for="dhcp-interface">Network interface</label>
+      <select id="dhcp-interface" class="text-field wide"></select>
+      <label for="dhcp-server-ip">Server address</label>
+      <input id="dhcp-server-ip" class="text-field" spellcheck="false">
+      <label for="dhcp-prefix">Subnet size</label>
+      <select id="dhcp-prefix" class="text-field wide"></select>
+      <label for="dhcp-pool-start">Pool</label>
+      <div class="field-pair">
+        <input id="dhcp-pool-start" class="text-field" spellcheck="false">
+        <span class="footnote">to</span>
+        <input id="dhcp-pool-end" class="text-field" spellcheck="false">
+      </div>
+      <label for="dhcp-router">Router</label>
+      <input id="dhcp-router" class="text-field" placeholder="None" spellcheck="false">
+      <label for="dhcp-dns">DNS server</label>
+      <input id="dhcp-dns" class="text-field" placeholder="None" spellcheck="false">
+      <label for="dhcp-lease">Lease time</label>
+      <div class="field-pair">
+        <input id="dhcp-lease" class="text-field narrow" type="number" min="1" value="60">
+        <span class="footnote">minutes</span>
+      </div>
+    </div>
+    <div class="tool-section">
+      <h2>Devices on This Network</h2>
+      <span id="dhcp-devices-count" class="footnote"></span>
+    </div>
+    <div id="dhcp-devices"></div>
+  </div>
+</body>
+</html>
