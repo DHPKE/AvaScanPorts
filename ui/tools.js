@@ -27,6 +27,10 @@ export const TOOLS = {
   "tcp-client": { title: "TCP Client", port: 23, setting: "host", send: "peers", hint: "Connects to a TCP port, such as a device's control port." },
   "udp-client": { title: "UDP Client", port: 7000, setting: "host", send: "peers", hint: "Sends datagrams to a host and logs its replies." },
   "websocket-client": { title: "WebSocket Client", port: 80, setting: "host", send: "peers", hint: "Connects to ws://host:port/path (enter host/path)." },
+  "iperf3-client": {
+    title: "iPerf3 Client", port: 5201, setting: "host", send: "command", example: "Send runs a 10 s upload · -R · -P 4 -t 30 · -u -b 100M -l 1200",
+    hint: "Tests throughput against any iperf3 server with iperf3's options: -R download, -P parallel streams, -t seconds, -u UDP at -b rate per stream (shows jitter and loss), -l write or datagram size.",
+  },
   "modbus-client": {
     title: "Modbus TCP Client", port: 502, setting: "host", send: "command", example: "read hr 0 10 · write coil 5 on · 2 read ir 0 4",
     hint: "Reads and writes coils, discrete inputs (di), input registers (ir) and holding registers (hr). Start with a unit id to reach a device behind a gateway.",
