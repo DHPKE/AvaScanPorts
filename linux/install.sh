@@ -57,7 +57,9 @@ say "Downloading AvaScan $latest"
 fetch SHA256SUMS
 fetch avascan-web-armv7
 fetch avascan-web.service
-(cd "$tmp" && grep -E ' (VERSION|avascan-web-armv7|avascan-web.service)$' SHA256SUMS | sha256sum -c --quiet) ||
+# all three files must be listed: a list that leaves one out is refused
+(cd "$tmp" && grep -E '^[0-9a-f]{64}  (VERSION|avascan-web-armv7|avascan-web.service)$' SHA256SUMS > sums &&
+  [ "$(wc -l < sums)" -eq 3 ] && sha256sum -c --quiet sums) ||
   die "checksum mismatch - nothing was changed"
 
 if ! id avascan >/dev/null 2>&1; then
