@@ -541,6 +541,42 @@ select.text-field option { background: var(--bg-elevated); }
 .log-line.info .log-text { color: var(--label-secondary); }
 .log-line.error .log-arrow, .log-line.error .log-text { color: var(--red); }
 
+.command-form { padding: 10px 12px; border-radius: var(--radius); background: var(--bg-elevated); }
+.command-form label { display: flex; align-items: center; gap: 6px; color: var(--label-secondary); }
+.command-form label:has(.wide) { flex: 1; min-width: 220px; }
+.command-form select.text-field { width: auto; }
+.command-form select.text-field.wide { width: 100%; }
+
+.node-tree { flex: 3 1 0; min-height: 160px; overflow: auto; border-radius: var(--radius); background: var(--bg-elevated); }
+.node-tree ~ .log { flex: 2 1 0; }
+.node-row {
+  display: grid;
+  grid-template-columns: minmax(200px, 2fr) minmax(160px, 2fr) 110px minmax(140px, 1.5fr);
+  gap: 12px;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 12px;
+}
+.node-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  border-bottom: 1px solid var(--separator);
+  background: var(--bg-elevated);
+  color: var(--label-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+.node-rows .node-row:hover { background: var(--fill-hover); }
+.node-name { display: flex; gap: 4px; padding-left: calc(var(--depth) * 16px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.disclosure { display: inline-block; flex: none; width: 12px; color: var(--label-tertiary); transition: transform 0.15s; }
+.node-row.open .disclosure { transform: rotate(90deg); }
+.node-row.loading .disclosure { opacity: 0.4; }
+.node-value, .node-id { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 12px var(--mono); }
+.node-type, .node-id { color: var(--label-tertiary); }
+.node-value .text-field { width: 100%; height: 22px; font: inherit; }
+.node-note { padding: 10px 12px; }
+
 /* ---------- Packet analyzer ---------- */
 
 .analyzer { display: flex; flex-direction: column; height: 100%; min-height: 0; }

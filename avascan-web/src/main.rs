@@ -23,7 +23,7 @@ const MAX_BODY: u64 = 64 * 1024;
 const WORKERS: usize = 4;
 
 /// The interface files, built into the program.
-const FILES: [(&str, &[u8], &str); 8] = [
+const FILES: [(&str, &[u8], &str); 10] = [
     (
         "index.html",
         include_bytes!("../../ui/index.html"),
@@ -47,6 +47,16 @@ const FILES: [(&str, &[u8], &str); 8] = [
     (
         "tools.js",
         include_bytes!("../../ui/tools.js"),
+        "text/javascript; charset=utf-8",
+    ),
+    (
+        "clients.js",
+        include_bytes!("../../ui/clients.js"),
+        "text/javascript; charset=utf-8",
+    ),
+    (
+        "opcua.js",
+        include_bytes!("../../ui/opcua.js"),
         "text/javascript; charset=utf-8",
     ),
     (
@@ -223,6 +233,7 @@ fn run(app: &App, command: &str, args: &Map<String, Value>) -> Result<Value, Str
             )?;
             Ok(Value::Null)
         }
+        "tool_request" => tools.request(arg::<Kind>(args, "kind")?, arg(args, "request")?),
         "tool_clear_log" => {
             tools.clear_log();
             Ok(Value::Null)
@@ -321,6 +332,8 @@ mod tests {
         let update = run(&app, "tools", &args(json!({ "since": 0 }))).unwrap();
         assert!(update["running"].is_array() && update["log"].is_array());
         assert!(run(&app, "start_scan", &args(json!({ "interface": "nope0" }))).is_err());
+        let request = args(json!({ "kind": "opcua-client", "request": { "op": "browse" } }));
+        assert!(run(&app, "tool_request", &request).is_err());
         assert!(run(&app, "open_link", &Map::new()).is_err());
         assert!(run(&app, "rm -rf", &Map::new()).is_err());
     }
@@ -332,6 +345,7 @@ mod tests {
             .unwrap()
             .contains("avascan-backend"));
         assert_eq!(static_file("/app.js").status_code().0, 200);
+        assert_eq!(static_file("/opcua.js").status_code().0, 200);
         assert_eq!(static_file("/preview.js").status_code().0, 404);
         assert_eq!(static_file("/../Cargo.toml").status_code().0, 404);
     }

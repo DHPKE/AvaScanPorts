@@ -80,7 +80,7 @@ export const SECTIONS = [
       "tftp-server", "ntp-server", "osc", "syslog", "snmp-traps", "modbus-server", "opcua-server"],
     icon: "server",
   },
-  { group: "Clients", tools: ["tcp-client", "udp-client", "websocket-client", "modbus-client", "opcua-client"], icon: "client" },
+  { group: "Clients", tools: ["tcp-client", "udp-client", "websocket-client", "iperf3-client", "modbus-client", "opcua-client"], icon: "client" },
   {
     group: "Analysis",
     items: [

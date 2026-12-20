@@ -1,8 +1,9 @@
 //! Modbus TCP server and client.
 //!
 //! Both take the same commands in the send bar: `read hr 0 10`, `write coil 5 on`,
-//! `write hr 100 1 2 3`. A client may start with a unit id: `2 read ir 0 4`.
-//! The server applies them to its own tables; the client sends them.
+//! `write hr 100 1 2 3`, or a function code: `fc16 100 [1, 2, 3]`. A client may
+//! start with a unit id: `2 read ir 0 4`. The server applies them to its own
+//! tables; the client sends them.
 
 use super::{tcp, Ctx, Runner, ToolConfig};
 use std::collections::HashMap;
@@ -11,7 +12,8 @@ use std::io::{self, Read};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 
 const USAGE: &str =
-    "Use: read <coil|di|ir|hr> <address> [count], or write <coil|hr> <address> <values…>";
+    "Use: read <coil|di|ir|hr> <address> [count], write <coil|hr> <address> <values…>, \
+     or fc<1–6|15|16> <address> <count|values…>";
 const TABLE_SIZE: usize = 1 << 16;
 /// Bytes read from one connection before the others get their turn.
 const READ_BUDGET: usize = 64 * 1024;
@@ -55,6 +57,18 @@ impl Area {
         }
     }
 
+    /// The area and kind of request of a function code.
+    fn of_function(function: u8) -> Option<(Self, Op)> {
+        match function {
+            1..=4 => Self::from_read_function(function).map(|area| (area, Op::Read)),
+            5 => Some((Self::Coils, Op::Write(Some(false)))),
+            6 => Some((Self::HoldingRegisters, Op::Write(Some(false)))),
+            15 => Some((Self::Coils, Op::Write(Some(true)))),
+            16 => Some((Self::HoldingRegisters, Op::Write(Some(true)))),
+            _ => None,
+        }
+    }
+
     fn is_bits(self) -> bool {
         matches!(self, Self::Coils | Self::DiscreteInputs)
     }
@@ -84,6 +98,14 @@ impl fmt::Display for Area {
     }
 }
 
+/// What a typed command asks for. A write may name the single (FC5, FC6) or
+/// multiple (FC15, FC16) form; without one, it takes the form that fits its values.
+#[derive(Debug, Clone, Copy)]
+enum Op {
+    Read,
+    Write(Option<bool>),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Command {
     Read {
@@ -95,12 +117,16 @@ enum Command {
         area: Area,
         address: u16,
         values: Vec<u16>,
+        /// Sent as FC15 or FC16 rather than FC5 or FC6.
+        multiple: bool,
     },
 }
 
 impl Command {
     /// Parses a typed command, with the unit id it starts with (1 if none).
+    /// Values may be separated by spaces or commas, and wrapped in brackets.
     fn parse(text: &str) -> Result<(u8, Self), String> {
+        let text = text.replace([',', '[', ']'], " ");
         let mut words = text.split_whitespace().peekable();
         let unit = match words.peek().and_then(|w| w.parse().ok()) {
             Some(unit) => {
@@ -110,10 +136,19 @@ impl Command {
             None => 1,
         };
         let verb = words.next().ok_or(USAGE)?.to_ascii_lowercase();
-        let area = words.next().and_then(Area::parse).ok_or(USAGE)?;
+        let mut area = || words.next().and_then(Area::parse).ok_or(USAGE);
+        let (area, op) = match verb.as_str() {
+            "read" => (area()?, Op::Read),
+            "write" => (area()?, Op::Write(None)),
+            _ => verb
+                .strip_prefix("fc")
+                .and_then(|code| code.parse().ok())
+                .and_then(Area::of_function)
+                .ok_or(USAGE)?,
+        };
         let address = number(words.next().ok_or(USAGE)?)?;
-        let command = match verb.as_str() {
-            "read" => {
+        let command = match op {
+            Op::Read => {
                 let count = words.next().map(number).transpose()?.unwrap_or(1);
                 if count == 0 || count > area.max_count() {
                     return Err(format!("Read 1 to {} values at a time", area.max_count()));
@@ -124,20 +159,23 @@ impl Command {
                     count,
                 }
             }
-            "write" => {
+            Op::Write(multiple) => {
                 let values = words
                     .map(|w| value(w, area))
                     .collect::<Result<Vec<_>, _>>()?;
                 if values.is_empty() {
                     return Err(USAGE.into());
                 }
+                if multiple == Some(false) && values.len() > 1 {
+                    return Err("FC5 and FC6 write one value: use FC15 or FC16 for more".into());
+                }
                 Self::Write {
                     area,
                     address,
+                    multiple: multiple.unwrap_or(values.len() > 1),
                     values,
                 }
             }
-            _ => return Err(USAGE.into()),
         };
         if command.end() > TABLE_SIZE {
             return Err("The range runs past address 65535".into());
@@ -177,12 +215,14 @@ impl Command {
                     area: Area::Coils,
                     address,
                     values: vec![value],
+                    multiple: false,
                 }
             }
             6 => Self::Write {
                 area: Area::HoldingRegisters,
                 address,
                 values: vec![word(1)?],
+                multiple: false,
             },
             15 | 16 => {
                 let count = usize::from(word(1)?);
@@ -205,6 +245,7 @@ impl Command {
                     area,
                     address,
                     values,
+                    multiple: true,
                 }
             }
             _ => return Err(Exception::ILLEGAL_FUNCTION),
@@ -215,34 +256,38 @@ impl Command {
         Ok(command)
     }
 
+    /// The function code of the request.
+    fn function(&self) -> Result<u8, String> {
+        match self {
+            Self::Read { area, .. } => Ok(area.read_function()),
+            Self::Write { area, multiple, .. } => match (area, multiple) {
+                (Area::Coils, false) => Ok(5),
+                (Area::HoldingRegisters, false) => Ok(6),
+                (Area::Coils, true) => Ok(15),
+                (Area::HoldingRegisters, true) => Ok(16),
+                _ => Err("Only coils and holding registers can be written".into()),
+            },
+        }
+    }
+
     /// Encodes the request PDU a client sends.
     fn request(&self) -> Result<Vec<u8>, String> {
-        let mut pdu = Vec::new();
+        let function = self.function()?;
+        let mut pdu = vec![function];
         match self {
-            Self::Read {
-                area,
-                address,
-                count,
-            } => {
-                pdu.push(area.read_function());
+            Self::Read { address, count, .. } => {
                 pdu.extend(address.to_be_bytes());
                 pdu.extend(count.to_be_bytes());
             }
             Self::Write {
-                area: Area::Coils,
-                address,
-                values,
-            } if values.len() == 1 => {
-                pdu.push(5);
+                address, values, ..
+            } if function == 5 => {
                 pdu.extend(address.to_be_bytes());
                 pdu.extend(if values[0] != 0 { [0xff, 0] } else { [0, 0] });
             }
             Self::Write {
-                area: Area::HoldingRegisters,
-                address,
-                values,
-            } if values.len() == 1 => {
-                pdu.push(6);
+                address, values, ..
+            } if function == 6 => {
                 pdu.extend(address.to_be_bytes());
                 pdu.extend(values[0].to_be_bytes());
             }
@@ -250,13 +295,13 @@ impl Command {
                 area,
                 address,
                 values,
+                ..
             } => {
-                let data = match area {
-                    Area::Coils => pack_bits(values),
-                    Area::HoldingRegisters => values.iter().flat_map(|v| v.to_be_bytes()).collect(),
-                    _ => return Err("Only coils and holding registers can be written".into()),
+                let data = if *area == Area::Coils {
+                    pack_bits(values)
+                } else {
+                    values.iter().flat_map(|v| v.to_be_bytes()).collect()
                 };
-                pdu.push(if *area == Area::Coils { 15 } else { 16 });
                 pdu.extend(address.to_be_bytes());
                 pdu.extend((values.len() as u16).to_be_bytes());
                 pdu.push(u8::try_from(data.len()).map_err(|_| "Too many values for one request")?);
@@ -324,6 +369,7 @@ impl fmt::Display for Command {
                 area,
                 address,
                 values,
+                ..
             } => {
                 write!(
                     f,
@@ -390,6 +436,7 @@ impl Tables {
                 area,
                 address,
                 values,
+                ..
             } => {
                 let start = usize::from(*address);
                 let bits = area.is_bits();
@@ -535,7 +582,10 @@ pub fn server(config: &ToolConfig) -> io::Result<Runner> {
                     let peer = connection.peer;
                     match &command {
                         Ok(command) => {
-                            ctx.decoded(&peer, format!("{command} (unit {})", request.unit));
+                            ctx.decoded(
+                                &peer,
+                                format!("FC{} {command} (unit {})", request.pdu[0], request.unit),
+                            );
                             if let Command::Read {
                                 area,
                                 address,
@@ -609,6 +659,7 @@ pub fn client(config: &ToolConfig) -> io::Result<Runner> {
                 match parsed {
                     Ok((unit, pdu, command)) => {
                         transaction = transaction.wrapping_add(1);
+                        let function = pdu[0];
                         connection.send(
                             &ctx,
                             &Frame {
@@ -617,7 +668,7 @@ pub fn client(config: &ToolConfig) -> io::Result<Runner> {
                                 pdu,
                             },
                         );
-                        ctx.sent_text(&peer, format!("{command} (unit {unit})"));
+                        ctx.sent_text(&peer, format!("FC{function} {command} (unit {unit})"));
                         pending.insert(transaction, command);
                     }
                     Err(e) => ctx.error(e),
@@ -715,7 +766,8 @@ mod tests {
                 Command::Write {
                     area: Area::Coils,
                     address: 16,
-                    values: vec![1, 0]
+                    values: vec![1, 0],
+                    multiple: true
                 }
             )
         );
@@ -724,7 +776,8 @@ mod tests {
             Command::Write {
                 area: Area::HoldingRegisters,
                 address: 1,
-                values: vec![0xffff]
+                values: vec![0xffff],
+                multiple: false
             }
         );
         assert!(Command::parse("read hr 65535 2").is_err());
@@ -733,9 +786,41 @@ mod tests {
     }
 
     #[test]
+    fn function_codes_pick_the_request() {
+        let function = |text| Command::parse(text).unwrap().1.request().unwrap()[0];
+        assert_eq!(function("fc3 0 10"), 3);
+        assert_eq!(function("fc5 4 on"), 5);
+        assert_eq!(function("fc6 4 -2"), 6);
+        assert_eq!(function("write hr 4 1"), 6);
+        assert_eq!(function("write hr 4 1 2"), 16);
+        assert_eq!(
+            Command::parse("2 fc16 100 [1, 2,3]").unwrap(),
+            (
+                2,
+                Command::Write {
+                    area: Area::HoldingRegisters,
+                    address: 100,
+                    values: vec![1, 2, 3],
+                    multiple: true
+                }
+            )
+        );
+        assert_eq!(function("fc16 4 7"), 16);
+        assert_eq!(function("fc15 0 on"), 15);
+        assert!(Command::parse("fc6 0 1 2").is_err());
+        assert!(Command::parse("fc7 0 1").is_err());
+    }
+
+    #[test]
     fn server_answers_client_requests() {
         let mut tables = Tables::default();
-        for text in ["write hr 10 7 8 9", "write coil 3 on", "write coil 8 on on"] {
+        for text in [
+            "write hr 10 7 8 9",
+            "write coil 3 on",
+            "write coil 8 on on",
+            "fc16 20 5",
+            "fc15 30 1",
+        ] {
             let (_, command) = Command::parse(text).unwrap();
             let (response, served) = tables.serve(&command.request().unwrap());
             assert_eq!(served.unwrap(), command);

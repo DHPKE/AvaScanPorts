@@ -4,8 +4,10 @@
 //! subscribe to and write. Commands typed in the send bar:
 //! - server: `read [name]`, `write <name> <value>`
 //! - client: `browse [node]`, `read <node>`, `write <node> <value>`, `subscribe <node>`
+//!
+//! The client also answers the interface's node tree with [`Request`]s.
 
-use super::{lock, Runner, ToolConfig};
+use super::{lock, Ctx, Runner, ToolConfig};
 use opcua::client::{ClientBuilder, DataChangeCallback, IdentityToken, Session};
 use opcua::crypto::SecurityPolicy;
 use opcua::server::address_space::{AccessLevel, Variable};
@@ -14,9 +16,12 @@ use opcua::server::node_manager::memory::{simple_node_manager, SimpleNodeManager
 use opcua::server::ServerBuilder;
 use opcua::types::{
     AttributeId, BrowseDescription, BrowseDirection, BrowseResultMask, DataValue,
-    MessageSecurityMode, MonitoredItemCreateRequest, NodeId, QualifiedName, ReferenceTypeId,
-    StatusCode, TimestampsToReturn, UAString, UserTokenPolicy, Variant, WriteValue,
+    MessageSecurityMode, MonitoredItemCreateRequest, NodeClass, NodeId, QualifiedName, ReadValueId,
+    ReferenceDescription, ReferenceTypeId, StatusCode, TimestampsToReturn, UAString,
+    UserTokenPolicy, Variant, VariantTypeId, WriteValue,
 };
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
@@ -33,6 +38,8 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 const CLIENT_USAGE: &str =
     "Use: browse [node], read <node>, write <node> <value> or subscribe <node>";
 const SERVER_USAGE: &str = "Use: read [name] or write <name> <value>";
+/// Most children of one node the client lists.
+const MAX_CHILDREN: usize = 1000;
 
 /// The server's variables: name, starting value and whether clients may write it.
 fn variables() -> [(&'static str, Variant, bool); 5] {
@@ -238,6 +245,10 @@ pub fn client(config: &ToolConfig) -> io::Result<Runner> {
         let mut subscription = None;
         while ctx.running() && !event_loop.is_finished() {
             while let Some(message) = ctx.next_message() {
+                if let Some(reply) = message.reply {
+                    let _ = reply.send(answer(&ctx, &url, &runtime, &session, &message.data));
+                    continue;
+                }
                 let text = String::from_utf8_lossy(&message.data).trim().to_string();
                 ctx.sent_text(&url, text.clone());
                 let run = client_command(&session, &text, &mut subscription, &changes);
@@ -260,6 +271,36 @@ pub fn client(config: &ToolConfig) -> io::Result<Runner> {
     }))
 }
 
+/// Answers a request from the node tree, logging writes and failures.
+fn answer(
+    ctx: &Ctx,
+    url: &str,
+    runtime: &Runtime,
+    session: &Session,
+    data: &[u8],
+) -> Result<Value, String> {
+    let request: Request = serde_json::from_slice(data).map_err(|e| e.to_string())?;
+    let written = match &request {
+        Request::Write { node, value } => {
+            ctx.sent_text(&url, format!("write {node} {value}"));
+            Some(node)
+        }
+        _ => None,
+    };
+    let answer = runtime
+        .block_on(timed(request.answer(session)))
+        .unwrap_or_else(|e| Err(e.to_string()));
+    match (&answer, written) {
+        (Ok(value), Some(node)) => {
+            let value = value["value"].as_str().unwrap_or_default();
+            ctx.decoded(&url, format!("Wrote {node} = {value}"));
+        }
+        (Err(e), _) => ctx.error_at(&url, e),
+        _ => {}
+    }
+    answer
+}
+
 /// Runs a client command; returns the lines to log.
 async fn client_command(
     session: &Arc<Session>,
@@ -272,29 +313,12 @@ async fn client_command(
     let node = match node {
         "" if verb.eq_ignore_ascii_case("browse") => NodeId::objects_folder_id(),
         "" => return Err(CLIENT_USAGE.into()),
-        node => NodeId::from_str(node)
-            .map_err(|_| format!("Not a node id: {node} (e.g. ns=2;s=Level or i=85)"))?,
+        node => parse_node(node)?,
     };
     let failed = |e: opcua::types::Error| e.to_string();
     match verb.to_ascii_lowercase().as_str() {
         "browse" => {
-            let description = BrowseDescription {
-                node_id: node.clone(),
-                browse_direction: BrowseDirection::Forward,
-                reference_type_id: ReferenceTypeId::HierarchicalReferences.into(),
-                include_subtypes: true,
-                node_class_mask: 0,
-                result_mask: BrowseResultMask::All as u32,
-            };
-            let result = session
-                .browse(&[description], 0, None)
-                .await
-                .map_err(failed)?;
-            let result = result.into_iter().next().ok_or("No answer to the browse")?;
-            if result.status_code.is_bad() {
-                return Err(format!("Browse failed: {}", result.status_code));
-            }
-            let references = result.references.unwrap_or_default();
+            let references = browse(session, &node).await?;
             if references.is_empty() {
                 return Ok(vec![format!("{node} has no children")]);
             }
@@ -310,19 +334,8 @@ async fn client_command(
         }
         "read" => Ok(vec![format!("{node} = {}", read(session, &node).await?)]),
         "write" => {
-            let value = parse_like(&read(session, &node).await?, value)?;
-            let write = WriteValue {
-                node_id: node.clone(),
-                attribute_id: AttributeId::Value as u32,
-                index_range: Default::default(),
-                value: DataValue::value_only(value.clone()),
-            };
-            let status = session.write(&[write]).await.map_err(failed)?;
-            match status.first() {
-                Some(s) if s.is_good() => Ok(vec![format!("Wrote {node} = {value}")]),
-                Some(s) => Err(format!("Write refused: {s}")),
-                None => Err("No answer to the write".into()),
-            }
+            let value = write(session, &node, value).await?;
+            Ok(vec![format!("Wrote {node} = {value}")])
         }
         "subscribe" => {
             let id = match *subscription {
@@ -365,6 +378,191 @@ async fn client_command(
     }
 }
 
+/// A question from the interface's node tree.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+enum Request {
+    /// The children of a node; the Objects folder when `node` is empty.
+    Browse { node: String },
+    /// The current values of variables.
+    Read { nodes: Vec<String> },
+    /// Sets a variable, with the value typed as its current one.
+    Write { node: String, value: String },
+}
+
+/// A node in the tree.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TreeNode {
+    id: String,
+    name: String,
+    class: String,
+    #[serde(flatten)]
+    value: Option<NodeValue>,
+}
+
+/// A variable's value, as text the interface can edit.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NodeValue {
+    id: String,
+    value: String,
+    /// The value's type, such as Int16 or String[] for an array.
+    data_type: String,
+    /// The user may write it and the client can parse it from text.
+    writable: bool,
+}
+
+impl Request {
+    async fn answer(&self, session: &Session) -> Result<Value, String> {
+        let answer = match self {
+            Self::Browse { node } => {
+                let node = match node.as_str() {
+                    "" => NodeId::objects_folder_id(),
+                    node => parse_node(node)?,
+                };
+                serde_json::to_value(children(session, &node).await?)
+            }
+            Self::Read { nodes } => {
+                let nodes = nodes
+                    .iter()
+                    .map(|n| parse_node(n))
+                    .collect::<Result<Vec<_>, _>>()?;
+                serde_json::to_value(values(session, &nodes).await?)
+            }
+            Self::Write { node, value } => {
+                let node = parse_node(node)?;
+                write(session, &node, value).await?;
+                let value = values(session, std::slice::from_ref(&node)).await?;
+                serde_json::to_value(value.into_iter().next())
+            }
+        };
+        answer.map_err(|e| e.to_string())
+    }
+}
+
+/// The children of a node, with the values of those that are variables.
+async fn children(session: &Session, node: &NodeId) -> Result<Vec<TreeNode>, String> {
+    let references = browse(session, node).await?;
+    let variables: Vec<NodeId> = references
+        .iter()
+        .filter(|r| r.node_class == NodeClass::Variable)
+        .map(|r| r.node_id.node_id.clone())
+        .collect();
+    let mut values = values(session, &variables).await?.into_iter();
+    Ok(references
+        .into_iter()
+        .map(|r| TreeNode {
+            id: r.node_id.node_id.to_string(),
+            name: r.display_name.to_string(),
+            class: format!("{:?}", r.node_class),
+            value: (r.node_class == NodeClass::Variable)
+                .then(|| values.next())
+                .flatten(),
+        })
+        .collect())
+}
+
+/// Every hierarchical child reference of a node, up to [`MAX_CHILDREN`].
+async fn browse(session: &Session, node: &NodeId) -> Result<Vec<ReferenceDescription>, String> {
+    let failed = |e: opcua::types::Error| e.to_string();
+    let description = BrowseDescription {
+        node_id: node.clone(),
+        browse_direction: BrowseDirection::Forward,
+        reference_type_id: ReferenceTypeId::HierarchicalReferences.into(),
+        include_subtypes: true,
+        node_class_mask: 0,
+        result_mask: BrowseResultMask::All as u32,
+    };
+    let mut results = session
+        .browse(&[description], 0, None)
+        .await
+        .map_err(failed)?;
+    let mut references = Vec::new();
+    loop {
+        let result = results.pop().ok_or("No answer to the browse")?;
+        if result.status_code.is_bad() {
+            return Err(format!("Browse failed: {}", result.status_code));
+        }
+        references.extend(result.references.unwrap_or_default());
+        if result.continuation_point.is_null() {
+            return Ok(references);
+        }
+        // Past the limit, the server is told to forget the rest.
+        let enough = references.len() >= MAX_CHILDREN;
+        results = session
+            .browse_next(enough, &[result.continuation_point])
+            .await
+            .map_err(failed)?;
+        if enough {
+            references.truncate(MAX_CHILDREN);
+            return Ok(references);
+        }
+    }
+}
+
+/// The values of variables, and whether this user may write them.
+async fn values(session: &Session, nodes: &[NodeId]) -> Result<Vec<NodeValue>, String> {
+    if nodes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let reads: Vec<ReadValueId> = nodes
+        .iter()
+        .flat_map(|node| {
+            [AttributeId::Value, AttributeId::UserAccessLevel].map(|attribute| ReadValueId {
+                node_id: node.clone(),
+                attribute_id: attribute as u32,
+                index_range: Default::default(),
+                data_encoding: Default::default(),
+            })
+        })
+        .collect();
+    let results = session
+        .read(&reads, TimestampsToReturn::Neither, 0.0)
+        .await
+        .map_err(|e| e.to_string())?;
+    let write_bit = AccessLevel::CURRENT_WRITE.bits();
+    Ok(nodes
+        .iter()
+        .zip(results.chunks(2))
+        .map(|(node, read)| {
+            let (value, access) = (&read[0], read.get(1).and_then(|r| r.value.as_ref()));
+            let may_write = matches!(access, Some(Variant::Byte(level)) if level & write_bit != 0);
+            match &value.value {
+                Some(variant) => NodeValue {
+                    id: node.to_string(),
+                    value: variant.to_string(),
+                    data_type: type_name(variant),
+                    writable: may_write && editable(variant),
+                },
+                None => NodeValue {
+                    id: node.to_string(),
+                    value: value.status.map_or(String::new(), |s| s.to_string()),
+                    data_type: String::new(),
+                    writable: false,
+                },
+            }
+        })
+        .collect())
+}
+
+/// Writes `text` to a variable as a value of its current type; returns the value.
+async fn write(session: &Session, node: &NodeId, text: &str) -> Result<Variant, String> {
+    let value = parse_like(&read(session, node).await?, text)?;
+    let write = WriteValue {
+        node_id: node.clone(),
+        attribute_id: AttributeId::Value as u32,
+        index_range: Default::default(),
+        value: DataValue::value_only(value.clone()),
+    };
+    let status = session.write(&[write]).await.map_err(|e| e.to_string())?;
+    match status.first() {
+        Some(s) if s.is_good() => Ok(value),
+        Some(s) => Err(format!("Write refused: {s}")),
+        None => Err("No answer to the write".into()),
+    }
+}
+
 async fn read(session: &Session, node: &NodeId) -> Result<Variant, String> {
     let values = session
         .read(&[node.clone().into()], TimestampsToReturn::Neither, 0.0)
@@ -376,6 +574,40 @@ async fn read(session: &Session, node: &NodeId) -> Result<Variant, String> {
         (None, Some(status)) => Err(format!("Read failed: {status}")),
         (None, None) => Ok(Variant::Empty),
     }
+}
+
+fn parse_node(text: &str) -> Result<NodeId, String> {
+    NodeId::from_str(text).map_err(|_| format!("Not a node id: {text} (e.g. ns=2;s=Level or i=85)"))
+}
+
+/// A value's type name: Int32, or Int32[] for an array.
+fn type_name(value: &Variant) -> String {
+    match value.type_id() {
+        VariantTypeId::Empty => String::new(),
+        VariantTypeId::Scalar(t) => format!("{t:?}"),
+        VariantTypeId::Array(t, _) => format!("{t:?}[]"),
+    }
+}
+
+/// Whether [`parse_like`] can turn text into a value of this one's type.
+fn editable(value: &Variant) -> bool {
+    use Variant as V;
+    matches!(
+        value,
+        V::Boolean(_)
+            | V::SByte(_)
+            | V::Byte(_)
+            | V::Int16(_)
+            | V::UInt16(_)
+            | V::Int32(_)
+            | V::UInt32(_)
+            | V::Int64(_)
+            | V::UInt64(_)
+            | V::Float(_)
+            | V::Double(_)
+            | V::String(_)
+            | V::Empty
+    )
 }
 
 /// Parses `text` as a value of the same type as `current`.
@@ -519,12 +751,40 @@ mod tests {
             tools.send(Kind::OpcuaClient, message).unwrap();
         }
         std::thread::sleep(Duration::from_secs(2));
+
+        let request = |request| tools.request(Kind::OpcuaClient, request).unwrap();
+        let objects = request(serde_json::json!({ "op": "browse", "node": "" }));
+        assert!(objects
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["id"] == "ns=2;s=AvaScan"));
+        let variables = request(serde_json::json!({ "op": "browse", "node": "ns=2;s=AvaScan" }));
+        let variable = |name: &str| {
+            variables
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["name"] == name)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(variable("Level")["dataType"], "Double");
+        assert_eq!(variable("Level")["writable"], true);
+        assert_eq!(variable("Counter")["writable"], false);
+        let written =
+            request(serde_json::json!({ "op": "write", "node": "ns=2;s=Number", "value": "-7" }));
+        assert_eq!(written["value"], "-7");
+        let read = request(serde_json::json!({ "op": "read", "nodes": ["ns=2;s=Number"] }));
+        assert_eq!(read[0]["value"], "-7");
+
         let texts: Vec<String> = tools.log_since(0).into_iter().map(|e| e.text).collect();
         for expected in [
             "ns=2;s=AvaScan · AvaScan · Object",
             "Wrote Level = 1.5",
             "ns=2;s=Level = 1.5",
             "ns=2;s=Text = Hello from AvaScan",
+            "Wrote ns=2;s=Number = -7",
         ] {
             assert!(
                 texts.iter().any(|t| t == expected),
