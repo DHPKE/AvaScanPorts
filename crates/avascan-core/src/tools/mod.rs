@@ -24,6 +24,7 @@ pub use log::LogEntry;
 
 use log::Log;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::io;
@@ -36,6 +37,8 @@ use std::time::Duration;
 
 /// How long a tool's loop waits when there is nothing to do.
 const IDLE: Duration = Duration::from_millis(20);
+/// How long the interface waits for a tool to answer a request.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Most peers a tool lists; datagram senders can forge any number of addresses.
 const MAX_PEERS: usize = 256;
 
@@ -62,6 +65,13 @@ pub enum Kind {
     ModbusClient,
     OpcuaServer,
     OpcuaClient,
+}
+
+impl Kind {
+    /// Whether the tool answers requests (see [`Tools::request`]).
+    fn answers_requests(self) -> bool {
+        matches!(self, Self::OpcuaClient)
+    }
 }
 
 /// Settings of a tool, chosen in the interface.
@@ -94,12 +104,17 @@ pub struct Outgoing {
     pub hex: bool,
 }
 
+/// Where a tool sends its answer to a request.
+pub type Reply = Sender<Result<Value, String>>;
+
 /// A message on its way to a tool's thread.
 #[derive(Debug, Clone)]
 pub struct Message {
     pub target: Option<String>,
     pub address: String,
     pub data: Vec<u8>,
+    /// Set for a request: `data` holds its JSON, and the answer goes here.
+    pub reply: Option<Reply>,
 }
 
 impl Message {
@@ -226,7 +241,31 @@ impl Tools {
             target: Some(outgoing.target).filter(|t| !t.is_empty()),
             address: outgoing.address,
             data,
+            reply: None,
         };
+        self.deliver(kind, message)
+    }
+
+    /// Asks a running tool for data the interface shows outside the log, such as
+    /// the children of an OPC UA node, and waits for the answer.
+    pub fn request(&self, kind: Kind, request: Value) -> Result<Value, String> {
+        if !kind.answers_requests() {
+            return Err("This tool takes no requests".into());
+        }
+        let (reply, answer) = mpsc::channel();
+        let message = Message {
+            target: None,
+            address: String::new(),
+            data: request.to_string().into_bytes(),
+            reply: Some(reply),
+        };
+        self.deliver(kind, message)?;
+        answer
+            .recv_timeout(REQUEST_TIMEOUT)
+            .unwrap_or_else(|_| Err("The tool did not answer".into()))
+    }
+
+    fn deliver(&self, kind: Kind, message: Message) -> Result<(), String> {
         let running = self.lock();
         let handle = running.get(&kind).ok_or("Not running")?;
         handle

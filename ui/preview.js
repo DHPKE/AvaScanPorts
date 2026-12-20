@@ -158,15 +158,51 @@ const TOOL_LOG = [
   ["mqtt-broker", "in", "192.168.10.40:51522 stage/mic1/battery", "{\"level\": 80}", "7b 22 6c 65 76 65 6c 22 3a 20 38 30 7d"],
   ["mqtt-broker", "out", "stage/mic1/mute", "true", "74 72 75 65"],
   ["modbus-client", "info", "192.168.10.60:502", "Connected", ""],
-  ["modbus-client", "out", "192.168.10.60:502", "Read holding registers 0–5 (unit 1)", ""],
+  ["modbus-client", "out", "192.168.10.60:502", "FC3 Read holding registers 0–5 (unit 1)", ""],
   ["modbus-client", "in", "192.168.10.60:502", "Holding registers 0–5: 230 231 229 50 0 1", ""],
-  ["modbus-client", "out", "192.168.10.60:502", "Write coils 4 = 1 (unit 1)", ""],
+  ["modbus-client", "out", "192.168.10.60:502", "FC5 Write coils 4 = 1 (unit 1)", ""],
   ["modbus-client", "in", "192.168.10.60:502", "Written", ""],
 ].map(([tool, direction, peer, text, hex], i) => ({ seq: i + 1, at: Date.now() - (10 - i) * 1500, tool, direction, peer, text, hex, bytes: hex ? hex.split(" ").length : 0 }));
 const running = new Map([
   ["mqtt-broker", { kind: "mqtt-broker", port: 1883, host: "", folder: "", peers: ["192.168.10.40:51522"] }],
   ["modbus-client", { kind: "modbus-client", port: 502, host: "192.168.10.60", folder: "", peers: ["192.168.10.60:502"] }],
+  ["opcua-client", { kind: "opcua-client", port: 4840, host: "192.168.10.70", folder: "", peers: [] }],
 ]);
+
+// The address space an OPC UA client browses.
+const variable = (name, value, dataType, writable = true) => ({ id: `ns=2;s=${name}`, name, class: "Variable", value, dataType, writable });
+const OPCUA_NODES = {
+  "": [
+    { id: "i=2253", name: "Server", class: "Object" },
+    { id: "ns=2;s=AvaScan", name: "AvaScan", class: "Object" },
+  ],
+  "i=2253": [
+    { id: "i=2256", name: "ServerStatus", class: "Variable", value: "ExtensionObject", dataType: "ExtensionObject", writable: false },
+    { id: "i=2254", name: "ServerArray", class: "Variable", value: "[urn:avascan:server]", dataType: "String[]", writable: false },
+  ],
+  "ns=2;s=AvaScan": [
+    variable("Counter", "1342", "Int32", false),
+    variable("Switch", "false", "Boolean"),
+    variable("Level", "0.5", "Double"),
+    variable("Number", "-12", "Int16"),
+    variable("Text", "Hello from AvaScan", "String"),
+  ],
+};
+const opcuaVariables = () => Object.values(OPCUA_NODES).flat().filter((n) => n.class === "Variable");
+
+function opcuaRequest({ op, node, nodes, value }) {
+  switch (op) {
+    case "browse":
+      return OPCUA_NODES[node] ?? [];
+    case "read":
+      return opcuaVariables().filter((n) => nodes.includes(n.id));
+    case "write": {
+      const target = opcuaVariables().find((n) => n.id === node);
+      target.value = value;
+      return target;
+    }
+  }
+}
 
 // A few packets of one device for the packet analyzer.
 const hex = (text) => [...new TextEncoder().encode(text)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -218,6 +254,8 @@ export async function invoke(command, args) {
     case "tool_start":
       running.set(args.config.kind, { ...args.config, peers: [] });
       return null;
+    case "tool_request":
+      return opcuaRequest(args.request);
     case "tool_stop":
       running.delete(args.kind);
       return null;

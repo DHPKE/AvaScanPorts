@@ -1,5 +1,9 @@
 // Tools pages: test servers and clients, each with its settings, a log of
-// what was received and sent, and a bar to send data.
+// what was received and sent, and a bar to send data. Clients with a command
+// form (clients.js) or the OPC UA node tree (opcua.js) offer those instead.
+
+import { FORMS, wireForm } from "./clients.js";
+import { initOpcua, opcuaPanel, wireOpcua, updateOpcua } from "./opcua.js";
 
 const MAX_LOG = 5000;
 
@@ -28,16 +32,16 @@ export const TOOLS = {
   "udp-client": { title: "UDP Client", port: 7000, setting: "host", send: "peers", hint: "Sends datagrams to a host and logs its replies." },
   "websocket-client": { title: "WebSocket Client", port: 80, setting: "host", send: "peers", hint: "Connects to ws://host:port/path (enter host/path)." },
   "iperf3-client": {
-    title: "iPerf3 Client", port: 5201, setting: "host", send: "command", example: "Send runs a 10 s upload · -R · -P 4 -t 30 · -u -b 100M -l 1200",
-    hint: "Tests throughput against any iperf3 server with iperf3's options: -R download, -P parallel streams, -t seconds, -u UDP at -b rate per stream (shows jitter and loss), -l write or datagram size.",
+    title: "iPerf3 Client", port: 5201, setting: "host", send: "form",
+    hint: "Tests throughput against any iperf3 server. Start connects to the server, Run Test runs one test; UDP tests show jitter and loss, at the chosen rate per stream.",
   },
   "modbus-client": {
-    title: "Modbus TCP Client", port: 502, setting: "host", send: "command", example: "read hr 0 10 · write coil 5 on · 2 read ir 0 4",
-    hint: "Reads and writes coils, discrete inputs (di), input registers (ir) and holding registers (hr). Start with a unit id to reach a device behind a gateway.",
+    title: "Modbus TCP Client", port: 502, setting: "host", send: "form",
+    hint: "Reads and writes coils and registers. Values may be one number or a list such as [1, 2, 3]; registers take -32768–65535 or 0x hex. The unit id reaches a device behind a gateway.",
   },
   "opcua-client": {
-    title: "OPC UA Client", port: 4840, setting: "host", send: "command", example: "browse · read ns=2;s=Level · write ns=2;s=Level 1 · subscribe ns=2;s=Level",
-    hint: "Connects without security as an anonymous user. The host may also be a full opc.tcp:// address. Browse lists node ids to read, write and subscribe to.",
+    title: "OPC UA Client", port: 4840, setting: "host", tree: true,
+    hint: "Connects without security as an anonymous user; the host may also be a full opc.tcp:// address. Open objects in the tree and edit writable values in place (Enter writes, Esc cancels), or choose a variable below to read, write or subscribe to.",
   },
 };
 
@@ -51,6 +55,7 @@ let running = new Map(); // kind -> status
 
 export function initTools(environment) {
   env = environment;
+  initOpcua(environment);
 }
 
 /** Fetches the running tools and new log lines. */
@@ -93,6 +98,7 @@ export function renderTool(kind) {
   }[tool.send] ?? "";
   const placeholder = tool.example ?? (tool.send === "osc" ? "Arguments, e.g. 0.75 1 on" : "Data to send");
   const raw = tool.send === "peers" || tool.send === "topic"; // sends bytes, so offer hex and line endings
+  const form = FORMS[kind];
   env.view.innerHTML = `<div class="tool" data-kind="${kind}">
     <div class="tool-bar">
       <label>Port <input id="tool-port" class="text-field narrow" type="number" min="1" max="65535" value="${s.port}"></label>
@@ -101,13 +107,15 @@ export function renderTool(kind) {
       <span id="tool-status" class="footnote"></span>
     </div>
     <p class="footnote tool-hint">${escapeHtml(tool.hint)}</p>
+    ${form ? `<form id="send-bar" class="send-bar command-form">${form.html()}<button class="button primary">${form.button}</button></form>` : ""}
+    ${tool.tree ? opcuaPanel() : ""}
     <div class="log-bar">
       <span class="log-title">Log</span>
       <label class="check"><input id="log-hex" type="checkbox"> Hex</label>
       <button id="log-clear" class="button">Clear</button>
     </div>
     <div id="tool-log" class="log"></div>
-    ${tool.send ? `<form id="send-bar" class="send-bar">
+    ${tool.send && !form ? `<form id="send-bar" class="send-bar">
       ${send}
       <input id="send-data" class="text-field grow" placeholder="${escapeHtml(placeholder)}" spellcheck="false">
       ${!raw ? "" : `<select id="send-format" class="text-field narrow">
@@ -136,6 +144,7 @@ export function updateTool(kind) {
     : "Stopped";
   const peers = page.querySelector("#tool-peers");
   if (peers) peers.innerHTML = (status?.peers ?? []).map((p) => `<option value="${env.escapeHtml(p)}">`).join("");
+  if (TOOLS[kind].tree) updateOpcua(!!status);
 
   const box = page.querySelector("#tool-log");
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
@@ -200,14 +209,19 @@ function wire(kind) {
     $("tool-log").innerHTML = "";
   });
 
+  if (TOOLS[kind].tree) wireOpcua(env.view);
+  const form = FORMS[kind];
+  const saveForm = form && wireForm(kind, $("send-bar"), $);
+
   $("send-bar")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const hex = $("send-format")?.value === "hex";
     const ending = hex ? "" : (ENDINGS[$("send-ending")?.value] ?? "");
+    saveForm?.();
     const message = {
       target: $("send-target")?.value.trim() ?? "",
       address: $("send-address")?.value.trim() ?? "",
-      data: $("send-data").value + ending,
+      data: form ? form.command($) : $("send-data").value + ending,
       hex,
     };
     try {
