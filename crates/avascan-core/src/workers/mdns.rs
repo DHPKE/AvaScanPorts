@@ -188,7 +188,7 @@ fn on_dante(
             last_seen: Instant::now(),
         });
     device.last_seen = Instant::now();
-    device.ip = device.ip.or(ip);
+    device.ip = ip.or(device.ip);
     device.services.insert_capped(
         service_type
             .trim_start_matches("_netaudio-")

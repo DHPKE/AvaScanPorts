@@ -98,6 +98,14 @@ impl Names {
             .collect::<Vec<_>>()
             .join(", ")
     }
+
+    /// Takes over the names a device had at its previous address, except the
+    /// DNS name, which belongs to the address.
+    pub fn inherit(&mut self, mut previous: Names) {
+        previous.0.remove(&NameSource::Dns);
+        previous.0.append(&mut self.0);
+        *self = previous;
+    }
 }
 
 impl Host {

@@ -445,6 +445,7 @@ function groupedRows(table, rows, { groupBy, groupLabel }, span, rowHtml) {
 
 function cellClass(column, value, mono) {
   if (column === "Severity") return `severity ${value.toLowerCase()}`;
+  if (column === "Status" && /^(Online|Offline)$/.test(value)) return `status ${value.toLowerCase()}`;
   return mono ? "mono" : "";
 }
 
