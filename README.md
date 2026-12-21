@@ -10,6 +10,21 @@ LLDP, SNMP, VLANs, multicast, ...), has test servers and clients (TCP, UDP,
 WebSocket, MQTT, HTTP, iPerf3, TFTP, NTP, OSC, Syslog, SNMP traps, Modbus,
 OPC UA), a DHCP server and a packet analyzer.
 
+## Opening devices
+
+**Web**, **SSH** and **VNC** buttons open a device from the computer you browse
+with, which must reach the scanned network. A web page cannot see or start the
+apps on that computer, so **Settings** offers what a page can do instead:
+
+- **System Default**: a new tab for web interfaces; SSH and VNC links go to the
+  app your system has registered for `ssh://` and `vnc://`.
+- **Copy**: puts the address or the `ssh` command on the clipboard.
+- **Other…**: a link of your own for apps or web clients that have one, with
+  `{host}`, `{port}` and `{url}` filled in, such as
+  `https://novnc.example/vnc.html?host={host}&port={port}`.
+
+The choice is remembered per browser.
+
 ## Layout
 
 | Path | What |

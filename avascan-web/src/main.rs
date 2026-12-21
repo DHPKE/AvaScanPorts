@@ -23,7 +23,7 @@ const MAX_BODY: u64 = 64 * 1024;
 const WORKERS: usize = 4;
 
 /// The interface files, built into the program.
-const FILES: [(&str, &[u8], &str); 10] = [
+const FILES: [(&str, &[u8], &str); 11] = [
     (
         "index.html",
         include_bytes!("../../ui/index.html"),
@@ -47,6 +47,11 @@ const FILES: [(&str, &[u8], &str); 10] = [
     (
         "tools.js",
         include_bytes!("../../ui/tools.js"),
+        "text/javascript; charset=utf-8",
+    ),
+    (
+        "apps.js",
+        include_bytes!("../../ui/apps.js"),
         "text/javascript; charset=utf-8",
     ),
     (
@@ -345,6 +350,7 @@ mod tests {
             .unwrap()
             .contains("avascan-backend"));
         assert_eq!(static_file("/app.js").status_code().0, 200);
+        assert_eq!(static_file("/apps.js").status_code().0, 200);
         assert_eq!(static_file("/opcua.js").status_code().0, 200);
         assert_eq!(static_file("/preview.js").status_code().0, 404);
         assert_eq!(static_file("/../Cargo.toml").status_code().0, 404);

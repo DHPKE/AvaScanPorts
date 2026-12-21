@@ -4,7 +4,9 @@
 
 export async function invoke(command, args = {}) {
   // Links open in this browser, which is on the network being scanned.
-  if (command === "open_link") return openLink(args.url);
+  if (command === "open_link") return openLink(args.url, args.app);
+  if (command === "installed_apps") return [...APPS[args.role]];
+  if (command === "choose_app") return chooseApp();
   const res = await fetch(`api/${encodeURIComponent(command)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -22,11 +24,45 @@ export async function invoke(command, args = {}) {
   return body;
 }
 
-// Only links to IPv4 hosts, like the desktop app.
-function openLink(url) {
-  const m = /^(https?|ssh):\/\/(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?\/?$/.exec(url ?? "");
+/**
+ * A web page cannot start apps by itself, only follow links and leave the rest
+ * to the system. So the "apps" here are link templates, or COPY.
+ */
+const COPY = "copy";
+const APPS = {
+  browser: [
+    { name: "Microsoft Edge", path: "microsoft-edge:{url}" },
+    { name: "Copy Address", path: COPY },
+  ],
+  terminal: [{ name: "Copy SSH Command", path: COPY }],
+  vnc: [{ name: "Copy Address", path: COPY }],
+};
+
+/** Asks for a link template, for an app or web client that has links of its own. */
+function chooseApp() {
+  const path = prompt("Link that opens the app. {host}, {port} and {url} stand for the device:", "https://example.com/?host={host}&port={port}")?.trim();
+  if (!path) return null;
+  if (!/^[a-z][a-z\d+.-]*:/i.test(path) || /^(javascript|data|vbscript|blob):/i.test(path)) throw "Enter a link, such as https://… or app://…";
+  return { name: path.split(/[/?{]/).filter(Boolean).slice(0, 2).join("//"), path };
+}
+
+/** Opens a link to a device; only IPv4 hosts, like the desktop app. */
+async function openLink(url, app) {
+  const m = /^(https?|ssh|vnc):\/\/(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?\/?$/.exec(url ?? "");
   if (!m) throw "Links must point at an IPv4 address";
-  if (m[1] === "ssh") location.href = url; // handed to the system's SSH handler, if any
-  else window.open(url, "_blank", "noopener,noreferrer");
-  return null;
+  const [, scheme, host, port = ""] = m;
+  if (app === COPY) return copy(scheme === "ssh" ? `ssh ${host} -p ${port || 22}` : scheme === "vnc" ? `${host}:${port || 5900}` : url);
+  const values = { host, port, url };
+  const link = app ? app.replace(/\{(host|port|url)\}/g, (_, name) => values[name]) : url;
+  if (/^https?:/i.test(link)) window.open(link, "_blank", "noopener,noreferrer");
+  else location.href = link; // handed to the app registered for such links, if any
+}
+
+async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return `Copied: ${text}`;
+  } catch {
+    prompt("Copy this:", text); // the clipboard needs HTTPS
+  }
 }
