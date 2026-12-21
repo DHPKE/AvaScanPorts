@@ -20,7 +20,7 @@ pub trait Row {
     }
 }
 
-/// Something the user can open: a web interface or an SSH session.
+/// Something the user can open: a web interface, an SSH session or a remote screen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Link {
     pub label: &'static str,
@@ -130,6 +130,7 @@ impl Service {
             "HTTP" => ("Open Web Interface", "http"),
             "HTTPS" => ("Open Web Interface", "https"),
             "SSH" => ("Open SSH Terminal", "ssh"),
+            "VNC" => ("Open VNC Connection", "vnc"),
             _ => return None,
         };
         Some(Link {

@@ -3,6 +3,7 @@
 import { SECTIONS, TILES, ICONS, ACTIONS_WIDTH, cell, columnWidth, isMonoColumn } from "./sections.js";
 import { TOOLS, initTools, pollTools, renderTool, updateTool, isRunning } from "./tools.js";
 import { initAnalyzer, openAnalyzer, closeAnalyzer, pollAnalyzer, renderAnalyzer, analyzedDevice } from "./analyzer.js";
+import { initApps, linkKind, loadApps, openLink } from "./apps.js";
 
 const POLL_MS = 1000;
 // The desktop app, the web edition (avascan-web marks the page it serves), or sample data.
@@ -432,9 +433,11 @@ function groupedRows(table, rows, { groupBy, groupLabel }, span, rowHtml) {
       const key = `${table.id}\u0001${value}`;
       const open = searching || state.openGroups.has(key);
       const names = [...new Set(members.map((r) => r.cells[label]).filter(Boolean))].join(", ");
+      const links = linkButtons(members.flatMap((r) => r.links), true);
       const header = `<tr class="group-row${open ? " open" : ""}" data-group="${escapeHtml(key)}"><td colspan="${span}">
         ${ICONS.chevron}<span class="mono">${escapeHtml(value || `No ${groupBy.toLowerCase()}`)}</span>
         <span class="group-label">${escapeHtml(names)}</span><span class="group-count">${members.length}</span>
+        <span class="group-links">${links}</span>
       </td></tr>`;
       return header + (open ? members.map(rowHtml).join("") : "");
     })
@@ -446,25 +449,16 @@ function cellClass(column, value, mono) {
   return mono ? "mono" : "";
 }
 
-/** Buttons that open a web interface or an SSH terminal, each naming its port. */
+/** Buttons that open a web interface, SSH terminal or VNC viewer, each naming its port. */
 function linkButtons(links, compact = false) {
   return links
     .map((l) => {
-      const ssh = l.url.startsWith("ssh:");
-      const symbol = ssh ? ICONS.terminal : ICONS.link;
+      const { name, icon } = linkKind(l.url);
       const port = l.url.match(/:(\d+)$/)?.[1] ?? "";
-      const text = compact ? `${ssh ? "SSH" : "Web"} ${port}` : escapeHtml(port ? `${l.label} (port ${port})` : l.label);
-      return `<button class="link-button" data-url="${escapeHtml(l.url)}" title="${escapeHtml(l.label)} — ${escapeHtml(l.url)}">${symbol}${text}</button>`;
+      const text = compact ? `${name} ${port}` : escapeHtml(port ? `${l.label} (port ${port})` : l.label);
+      return `<button class="link-button" data-url="${escapeHtml(l.url)}" title="${escapeHtml(l.label)} — ${escapeHtml(l.url)}">${ICONS[icon]}${text}</button>`;
     })
     .join("");
-}
-
-async function openLink(url) {
-  try {
-    await invoke("open_link", { url });
-  } catch (err) {
-    showToast(String(err));
-  }
 }
 
 document.addEventListener("click", (e) => {
@@ -562,7 +556,10 @@ $("clear").addEventListener("click", async () => {
   await refresh();
 });
 
-$("settings").addEventListener("click", () => ui.options.showModal());
+$("settings").addEventListener("click", () => {
+  ui.options.showModal();
+  loadApps();
+});
 
 // ---------- DHCP server ----------
 
@@ -669,9 +666,10 @@ function updateDhcp() {
   }
 }
 
-function showToast(message) {
+function showToast(message, kind = "error") {
   const toast = $("toast");
   toast.textContent = message;
+  toast.className = `toast ${kind}`;
   toast.hidden = false;
   clearTimeout(showToast.timer);
   showToast.timer = setTimeout(() => (toast.hidden = true), 5000);
@@ -711,6 +709,7 @@ async function refresh() {
 }
 
 document.body.classList.toggle("platform-macos", navigator.userAgent.includes("Mac"));
+initApps({ invoke, toast: showToast });
 initTools({ invoke, escapeHtml, toast: showToast, view: ui.view });
 initAnalyzer({ invoke, escapeHtml, view: ui.view, snapshot: () => state.snapshot, back: () => selectSection(state.returnTo) });
 await loadInterfaces();
