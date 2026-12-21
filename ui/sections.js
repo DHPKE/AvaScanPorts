@@ -26,6 +26,7 @@ export const ICONS = {
   dhcp: icon("M12 3v4M12 17v4M3 12h4M17 12h4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"),
   link: icon("M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"),
   terminal: icon("M4 5h16v14H4zM7 9l3 3-3 3M12 15h5"),
+  screen: icon("M3 4h18v12H3zM9 20h6M12 16v4M9 8l5 2-2 1-1 2z"),
   issues: icon("M12 3 2 20h20L12 3zM12 10v4M12 17h.01"),
   chevron: icon("M9 6l6 6-6 6"),
   server: icon("M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01"),
@@ -119,7 +120,7 @@ export const isMonoColumn = (column) =>
   /IP|MAC|Address|ID|Grandmaster|Group|Chassis|CID|Local|Remote|Multicast|^Sources?$/.test(column);
 
 /** Smallest width of the "Open" column, in pixels. */
-export const ACTIONS_WIDTH = 200;
+export const ACTIONS_WIDTH = 270;
 
 /**
  * Smallest column widths in pixels by kind of content, first match wins; wider

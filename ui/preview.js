@@ -10,6 +10,7 @@ const t = (id, title, columns, rows) => ({
 
 const web = (ip, port = 80) => ({ label: "Open Web Interface", url: `http://${ip}:${port}` });
 const ssh = (ip) => ({ label: "Open SSH Terminal", url: `ssh://${ip}:22` });
+const vnc = (ip) => ({ label: "Open VNC Connection", url: `vnc://${ip}:5900` });
 
 const VENDORS = [
   ["vendor-qsys", "Q-SYS Q-LAN", [[["Core-110f", "192.168.10.70", "core", "192.168.10.70", "1s"]]]],
@@ -48,6 +49,7 @@ const SNAPSHOT = {
       [["192.168.10.55", "f0:ad:4e:10:aa:05", "Meinberg", "gm-meinberg", "22, 443", "PTP, SAP", "gm-meinberg (DNS)", "1s"], false, [{ label: "Open Web Interface", url: "https://192.168.10.55:443" }, ssh("192.168.10.55")]],
       [["192.168.10.70", "00:60:74:01:22:33", "QSC AG", "Core-110f", "80, 1710", "Q-SYS Discovery, Port scan", "Core-110f (Q-SYS)", "1s"], false, [web("192.168.10.70")]],
       [["192.168.10.80", "00:50:c2:aa:01:80", "MA Lighting", "grandMA3-node", "", "Art-Net, sACN", "grandMA3-node (Art-Net, sACN)", "1s"]],
+      [["192.168.10.91", "3c:ec:ef:12:44:9b", "Super Micro Computer, Inc.", "VMIX-PC", "22, 5900, 8000", "NDI, NetBIOS, Port scan", "VMIX-PC (NetBIOS, NDI)", "1s"], false, [web("192.168.10.91", 8000), ssh("192.168.10.91"), vnc("192.168.10.91")]],
       [["192.168.10.93", "9c:8e:cd:20:41:7a", "Amcrest Technologies", "Lobby Display", "80", "ARP, UPnP", "Lobby Display (UPnP)", "2s"], false, [web("192.168.10.93")]],
       [["169.254.12.7", "00:1d:c1:9f:00:12", "Audinate Pty L", "Audinate device", "", "Link-local", "", "4s"]],
     ]),
@@ -57,6 +59,9 @@ const SNAPSHOT = {
       [["192.168.10.31", "Stagebox-A", "80", "HTTP", "DIO-32 Device Manager — lighttpd — HTTP 200", "2m"], false, [web("192.168.10.31")]],
       [["192.168.10.40", "ULXD4Q-RX1", "2202", "Shure Control", "", "2m"]],
       [["192.168.10.70", "Core-110f", "1710", "Q-SYS QRC", "", "2m"]],
+      [["192.168.10.91", "VMIX-PC", "8000", "HTTP", "vMix Web Controller — HTTP 200", "2m"], false, [web("192.168.10.91", 8000)]],
+      [["192.168.10.91", "VMIX-PC", "5900", "VNC", "", "2m"], false, [vnc("192.168.10.91")]],
+      [["192.168.10.91", "VMIX-PC", "22", "SSH", "SSH-2.0-OpenSSH_for_Windows_9.5", "2m"], false, [ssh("192.168.10.91")]],
     ]),
     t("ndi", "NDI", ["Source", "Machine", "IP Address", "Port", "Last Seen"], [
       [["Camera 1", "PTZ-CAM-01", "192.168.10.90", "5961", "3s"]],
@@ -149,6 +154,12 @@ const SNAPSHOT = {
     ]),
     ...VENDORS.map(([id, title, rows]) => t(id, title, ["Device", "Identifier", "Type", "IP Address", "Last Seen"], rows)),
   ],
+};
+
+const APPS = {
+  browser: [{ name: "Safari", path: "/Applications/Safari.app" }, { name: "Firefox", path: "/Applications/Firefox.app" }],
+  terminal: [{ name: "Terminal", path: "/System/Applications/Utilities/Terminal.app" }, { name: "iTerm", path: "/Applications/iTerm.app" }],
+  vnc: [{ name: "Screen Sharing", path: "/System/Applications/Utilities/Screen Sharing.app" }],
 };
 
 // A running MQTT broker and Modbus client with a little traffic.
@@ -264,6 +275,10 @@ export async function invoke(command, args) {
       return [SNAPSHOT.interface];
     case "snapshot":
       return SNAPSHOT;
+    case "installed_apps":
+      return [...APPS[args.role]];
+    case "choose_app":
+      return { name: "My App", path: "/Applications/My App.app" };
     case "open_link":
       window.open(args.url, "_blank");
       return null;

@@ -46,7 +46,7 @@
           <button id="clear" class="icon-button" title="Clear results">
             <svg class="symbol" viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2m-7 0 1 13h8l1-13"/></svg>
           </button>
-          <button id="settings" class="icon-button" title="Scan options">
+          <button id="settings" class="icon-button" title="Settings">
             <svg class="symbol" viewBox="0 0 24 24"><path d="M4 7h10m4 0h2M4 17h4m4 0h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
           </button>
           <button id="scan" class="button primary">Start Scan</button>
@@ -70,7 +70,7 @@
 
   <dialog id="options" class="sheet">
     <form method="dialog">
-      <h2>Scan Options</h2>
+      <h2>Settings</h2>
       <div class="form-row">
         <div>
           <div class="label">Active probing</div>
@@ -84,6 +84,27 @@
           <div class="footnote">SNMPv2c read community used for MIB-II queries.</div>
         </div>
         <input id="opt-community" class="text-field" value="public" spellcheck="false">
+      </div>
+      <div class="form-row">
+        <div>
+          <div class="label">Browser</div>
+          <div class="footnote">Opens the web interface of a device.</div>
+        </div>
+        <select class="text-field app-choice" data-app-role="browser" aria-label="Browser"></select>
+      </div>
+      <div class="form-row">
+        <div>
+          <div class="label">Terminal</div>
+          <div class="footnote">Opens SSH connections.</div>
+        </div>
+        <select class="text-field app-choice" data-app-role="terminal" aria-label="Terminal"></select>
+      </div>
+      <div class="form-row">
+        <div>
+          <div class="label">VNC viewer</div>
+          <div class="footnote">Opens remote screens.</div>
+        </div>
+        <select class="text-field app-choice" data-app-role="vnc" aria-label="VNC viewer"></select>
       </div>
       <div class="sheet-buttons">
         <button value="close" class="button primary">Done</button>

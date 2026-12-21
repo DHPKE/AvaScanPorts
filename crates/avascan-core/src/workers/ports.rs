@@ -363,6 +363,10 @@ mod tests {
             "http://10.0.0.5:8080"
         );
         assert_eq!(service(22, "SSH").link().unwrap().url, "ssh://10.0.0.5:22");
+        assert_eq!(
+            service(5900, "VNC").link().unwrap().url,
+            "vnc://10.0.0.5:5900"
+        );
         assert!(service(23, "Telnet").link().is_none());
     }
 }
