@@ -13,6 +13,7 @@ mod engine;
 mod ingest;
 mod inventory;
 mod limits;
+mod names;
 mod net;
 pub mod protocols;
 mod records;

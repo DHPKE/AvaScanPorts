@@ -1,5 +1,6 @@
 //! Records kept in the inventory, and how each one renders as a table row.
 
+use crate::names::Names;
 use crate::protocols::ptp::{GrandmasterInfo, Version};
 use crate::util::{ago, bitrate, hex_colon, join, timeticks};
 use serde::Serialize;
@@ -64,7 +65,7 @@ impl Meter {
 pub struct Host {
     pub ip: Ipv4Addr,
     pub mac: Option<[u8; 6]>,
-    pub hostname: Option<String>,
+    pub names: Names,
     pub sources: BTreeSet<&'static str>,
     pub last_seen: Instant,
     pub dns_checked: bool,
@@ -77,7 +78,7 @@ impl Host {
         Self {
             ip,
             mac: None,
-            hostname: None,
+            names: Names::default(),
             sources: BTreeSet::new(),
             last_seen: Instant::now(),
             dns_checked: false,
@@ -91,18 +92,22 @@ impl Row for Host {
     const COLUMNS: &'static [&'static str] = &[
         "IP Address",
         "MAC Address",
-        "Hostname",
+        "Manufacturer",
+        "Name",
         "Open Ports",
         "Found Via",
+        "Known As",
         "Last Seen",
     ];
     fn cells(&self, now: Instant) -> Vec<String> {
         vec![
             self.ip.to_string(),
             self.mac.map(|m| hex_colon(&m)).unwrap_or_default(),
-            opt(&self.hostname),
+            self.manufacturer().to_string(),
+            self.display_name(),
             join(&self.open_ports),
             join(&self.sources),
+            self.names.describe(),
             ago(now - self.last_seen),
         ]
     }
@@ -115,7 +120,8 @@ impl Row for Host {
 #[derive(Debug, Clone)]
 pub struct Service {
     pub ip: Ipv4Addr,
-    pub hostname: String,
+    /// Name of the host the service runs on.
+    pub device: String,
     pub port: u16,
     pub name: &'static str,
     pub detail: String,
@@ -142,7 +148,7 @@ impl Service {
 impl Row for Service {
     const COLUMNS: &'static [&'static str] = &[
         "IP Address",
-        "Hostname",
+        "Name",
         "Port",
         "Service",
         "Details",
@@ -151,7 +157,7 @@ impl Row for Service {
     fn cells(&self, now: Instant) -> Vec<String> {
         vec![
             self.ip.to_string(),
-            self.hostname.clone(),
+            self.device.clone(),
             self.port.to_string(),
             self.name.to_string(),
             self.detail.clone(),
@@ -259,6 +265,13 @@ pub struct NmosNode {
     pub senders: Option<usize>,
     pub receivers: Option<usize>,
     pub status: String,
+}
+
+impl NmosNode {
+    /// The address the API is on, unless it is given by name.
+    pub fn ip(&self) -> Option<Ipv4Addr> {
+        self.address.split([':', '/']).next()?.parse().ok()
+    }
 }
 
 impl Row for NmosNode {
@@ -809,7 +822,7 @@ impl Row for DhcpClient {
 pub struct NetworkDevice {
     pub ip: Option<Ipv4Addr>,
     pub mac: Option<[u8; 6]>,
-    pub hostname: String,
+    pub name: String,
     /// The client's DHCP state, empty for a host never seen asking for an address.
     pub dhcp: &'static str,
     pub sources: BTreeSet<&'static str>,
@@ -823,9 +836,12 @@ impl NetworkDevice {
         if client.is_some() {
             sources.insert("DHCP");
         }
-        let hostname = host
-            .and_then(|h| h.hostname.clone())
-            .or_else(|| client.map(|c| c.hostname.clone()))
+        let name = host
+            .and_then(|h| h.names.best())
+            .or(client.map(|c| c.hostname.as_str()))
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .or_else(|| host.map(Host::display_name))
             .unwrap_or_default();
         let last_seen = [host.map(|h| h.last_seen), client.map(|c| c.last_seen)]
             .into_iter()
@@ -835,7 +851,7 @@ impl NetworkDevice {
         Self {
             ip: host.map(|h| h.ip).or_else(|| client?.address),
             mac: host.and_then(|h| h.mac).or(client.map(|c| c.mac)),
-            hostname,
+            name,
             dhcp: client.map_or("", |c| c.state),
             sources,
             last_seen,
@@ -848,7 +864,7 @@ impl Row for NetworkDevice {
     const COLUMNS: &'static [&'static str] = &[
         "IP Address",
         "MAC Address",
-        "Hostname",
+        "Name",
         "DHCP",
         "Found Via",
         "Last Seen",
@@ -857,7 +873,7 @@ impl Row for NetworkDevice {
         vec![
             opt(&self.ip),
             self.mac.map(|m| hex_colon(&m)).unwrap_or_default(),
-            self.hostname.clone(),
+            self.name.clone(),
             self.dhcp.to_string(),
             join(&self.sources),
             ago(now - self.last_seen),

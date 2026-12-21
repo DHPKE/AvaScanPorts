@@ -2,6 +2,7 @@
 
 use super::Ctx;
 use crate::limits;
+use crate::names::NameSource;
 use crate::protocols::snmp::{self, Value, SYSTEM_OIDS};
 use crate::records::SnmpAgent;
 use std::collections::HashSet;
@@ -63,7 +64,7 @@ fn collect_responses(ctx: &Ctx, socket: &UdpSocket, targets: HashSet<Ipv4Addr>) 
         if !state.snmp.contains_key(&ip) {
             state.log("Info", format!("SNMP agent {} at {ip}", agent.name));
         }
-        state.name_host(ip, "SNMP", &agent.name);
+        state.name_host(ip, NameSource::Snmp, &agent.name);
         state.snmp.insert(ip, agent);
     }
 }

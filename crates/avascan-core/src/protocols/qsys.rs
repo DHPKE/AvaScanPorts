@@ -1,6 +1,7 @@
 //! Q-SYS Discovery Protocol (QDP): Q-SYS cores and peripherals announce
 //! themselves on Q-LAN with small XML documents.
 
+use crate::util::xml_text;
 use std::net::Ipv4Addr;
 
 /// QDP UDP port.
@@ -23,18 +24,12 @@ pub fn parse(buf: &[u8]) -> Option<Announcement> {
         return None;
     }
     Some(Announcement {
-        name: tag(text, "name").unwrap_or_default(),
-        kind: tag(text, "type")
-            .or_else(|| tag(text, "platform"))
+        name: xml_text(text, "name").unwrap_or_default(),
+        kind: xml_text(text, "type")
+            .or_else(|| xml_text(text, "platform"))
             .unwrap_or_default(),
-        lan_a: tag(text, "lan_a_ip").and_then(|ip| ip.parse().ok()),
+        lan_a: xml_text(text, "lan_a_ip").and_then(|ip| ip.parse().ok()),
     })
-}
-
-fn tag(text: &str, name: &str) -> Option<String> {
-    let start = text.find(&format!("<{name}>"))? + name.len() + 2;
-    let end = start + text[start..].find(&format!("</{name}>"))?;
-    Some(text[start..end].trim().to_string())
 }
 
 #[cfg(test)]

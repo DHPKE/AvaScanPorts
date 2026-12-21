@@ -40,21 +40,22 @@ const SNAPSHOT = {
       [["Warning", "Waiting for DHCP", "DIO-2-Rack (00:1d:c1:9f:00:12)", "No DHCP server answers this device", "4s ago"]],
       [["Info", "Spanning tree root", "32768 · 00:1b:21:aa:00:01", "Root bridge of this segment", "12m ago"]],
     ]),
-    t("hosts", "Devices", ["IP Address", "MAC Address", "Hostname", "Open Ports", "Found Via", "Last Seen"], [
-      [["192.168.10.1", "a4:91:b1:20:11:01", "core-sw01", "22, 80, 443", "ARP, LLDP, Port scan, SNMP", "2s"], false, [web("192.168.10.1"), ssh("192.168.10.1")]],
-      [["192.168.10.31", "00:1d:c1:4a:0b:21", "Stagebox-A.local", "80", "Dante, PTP, mDNS", "1s"], false, [web("192.168.10.31")]],
-      [["192.168.10.32", "00:1d:c1:4a:0b:22", "Stagebox-B.local", "80", "Dante, mDNS", "1s"], false, [web("192.168.10.32")]],
-      [["192.168.10.40", "00:0e:dd:61:7f:02", "ULXD4Q-RX1.local", "80, 2202", "Dante, mDNS, Shure Control", "3s"], false, [web("192.168.10.40")]],
-      [["192.168.10.55", "f0:ad:4e:10:aa:05", "gm-meinberg", "22, 443", "PTP, SAP", "1s"], false, [{ label: "Open Web Interface", url: "https://192.168.10.55:443" }, ssh("192.168.10.55")]],
-      [["192.168.10.70", "00:60:74:01:22:33", "Core-110f", "80, 1710", "Q-SYS Discovery, Port scan", "1s"], false, [web("192.168.10.70")]],
-      [["192.168.10.80", "00:50:c2:aa:01:80", "grandMA3-node", "", "Art-Net, sACN", "1s"]],
-      [["169.254.12.7", "00:1d:c1:9f:00:12", "", "", "Link-local", "4s"]],
+    t("hosts", "Devices", ["IP Address", "MAC Address", "Manufacturer", "Name", "Open Ports", "Found Via", "Known As", "Last Seen"], [
+      [["192.168.10.1", "a4:91:b1:20:11:01", "Cisco Systems, Inc", "core-sw01", "22, 80, 443", "ARP, LLDP, Port scan, SNMP", "core-sw01 (LLDP, SNMP)", "2s"], false, [web("192.168.10.1"), ssh("192.168.10.1")]],
+      [["192.168.10.31", "00:1d:c1:4a:0b:21", "Audinate Pty L", "Stagebox-A", "80", "Dante, PTP, mDNS", "Stagebox-A (mDNS, Dante)", "1s"], false, [web("192.168.10.31")]],
+      [["192.168.10.32", "00:1d:c1:4a:0b:22", "Audinate Pty L", "Stagebox-B", "80", "Dante, mDNS", "Stagebox-B (mDNS, Dante)", "1s"], false, [web("192.168.10.32")]],
+      [["192.168.10.40", "00:0e:dd:61:7f:02", "Shure Inc", "ULXD4Q-RX1", "80, 2202", "Dante, mDNS, Shure Control", "ULXD4Q-RX1 (mDNS, DHCP, Dante)", "3s"], false, [web("192.168.10.40")]],
+      [["192.168.10.55", "f0:ad:4e:10:aa:05", "Meinberg", "gm-meinberg", "22, 443", "PTP, SAP", "gm-meinberg (DNS)", "1s"], false, [{ label: "Open Web Interface", url: "https://192.168.10.55:443" }, ssh("192.168.10.55")]],
+      [["192.168.10.70", "00:60:74:01:22:33", "QSC AG", "Core-110f", "80, 1710", "Q-SYS Discovery, Port scan", "Core-110f (Q-SYS)", "1s"], false, [web("192.168.10.70")]],
+      [["192.168.10.80", "00:50:c2:aa:01:80", "MA Lighting", "grandMA3-node", "", "Art-Net, sACN", "grandMA3-node (Art-Net, sACN)", "1s"]],
+      [["192.168.10.93", "9c:8e:cd:20:41:7a", "Amcrest Technologies", "Lobby Display", "80", "ARP, UPnP", "Lobby Display (UPnP)", "2s"], false, [web("192.168.10.93")]],
+      [["169.254.12.7", "00:1d:c1:9f:00:12", "Audinate Pty L", "Audinate device", "", "Link-local", "", "4s"]],
     ]),
-    t("services", "Services & Ports", ["IP Address", "Hostname", "Port", "Service", "Details", "Last Seen"], [
+    t("services", "Services & Ports", ["IP Address", "Name", "Port", "Service", "Details", "Last Seen"], [
       [["192.168.10.1", "core-sw01", "22", "SSH", "SSH-2.0-Cisco-1.25", "2m"], false, [ssh("192.168.10.1")]],
       [["192.168.10.1", "core-sw01", "80", "HTTP", "Cisco Web UI — HTTP 302", "2m"], false, [web("192.168.10.1")]],
-      [["192.168.10.31", "Stagebox-A.local", "80", "HTTP", "DIO-32 Device Manager — lighttpd — HTTP 200", "2m"], false, [web("192.168.10.31")]],
-      [["192.168.10.40", "ULXD4Q-RX1.local", "2202", "Shure Control", "", "2m"]],
+      [["192.168.10.31", "Stagebox-A", "80", "HTTP", "DIO-32 Device Manager — lighttpd — HTTP 200", "2m"], false, [web("192.168.10.31")]],
+      [["192.168.10.40", "ULXD4Q-RX1", "2202", "Shure Control", "", "2m"]],
       [["192.168.10.70", "Core-110f", "1710", "Q-SYS QRC", "", "2m"]],
     ]),
     t("ndi", "NDI", ["Source", "Machine", "IP Address", "Port", "Last Seen"], [
@@ -65,10 +66,10 @@ const SNAPSHOT = {
       [["00:1d:c1:9f:00:12", "DIO-2-Rack", "", "Waiting", "", "", "Discover", "4s"], true],
       [["00:0e:dd:61:7f:02", "ULXD4Q-RX1", "Shure", "Leased", "192.168.10.40", "192.168.10.1", "Ack", "12m"]],
     ]),
-    t("dhcp-network", "Devices on This Network", ["IP Address", "MAC Address", "Hostname", "DHCP", "Found Via", "Last Seen"], [
+    t("dhcp-network", "Devices on This Network", ["IP Address", "MAC Address", "Name", "DHCP", "Found Via", "Last Seen"], [
       [["192.168.10.1", "a4:91:b1:20:11:01", "core-sw01", "", "ARP, LLDP, Port scan, SNMP", "2s"], false, [web("192.168.10.1"), ssh("192.168.10.1")]],
-      [["192.168.10.31", "00:1d:c1:4a:0b:21", "Stagebox-A.local", "", "Dante, PTP, mDNS", "1s"], false, [web("192.168.10.31")]],
-      [["192.168.10.40", "00:0e:dd:61:7f:02", "ULXD4Q-RX1.local", "Leased", "DHCP, Dante, mDNS, Shure Control", "3s"], false, [web("192.168.10.40")]],
+      [["192.168.10.31", "00:1d:c1:4a:0b:21", "Stagebox-A", "", "Dante, PTP, mDNS", "1s"], false, [web("192.168.10.31")]],
+      [["192.168.10.40", "00:0e:dd:61:7f:02", "ULXD4Q-RX1", "Leased", "DHCP, Dante, mDNS, Shure Control", "3s"], false, [web("192.168.10.40")]],
       [["192.168.10.70", "00:60:74:01:22:33", "Core-110f", "", "Q-SYS Discovery, Port scan", "1s"], false, [web("192.168.10.70")]],
       [["", "00:1d:c1:9f:00:12", "DIO-2-Rack", "Waiting", "DHCP", "4s"], true],
     ]),

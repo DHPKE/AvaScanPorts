@@ -44,7 +44,7 @@ export const SECTIONS = [
     group: "Devices",
     items: [
       { id: "hosts", title: "All Devices" },
-      { id: "services", title: "Services & Ports", groupBy: "IP Address", groupLabel: "Hostname" },
+      { id: "services", title: "Services & Ports", groupBy: "IP Address", groupLabel: "Name" },
       { id: "dante", title: "Dante" },
       { id: "nmos", title: "NMOS" },
       { id: "artnet", title: "Art-Net" },
@@ -127,7 +127,7 @@ export const ACTIONS_WIDTH = 200;
  * never on the rows, so columns stay put while data arrives and changes.
  */
 const COLUMN_WIDTHS = [
-  [/Description|Details|Message|TXT|Services|Open Ports|Capabilities|sysDescr|Content|Members|VLANs|Warning|Priorities|Tagged|Found Via|Seen Via/, 220],
+  [/Description|Details|Message|TXT|Services|Open Ports|Capabilities|sysDescr|Content|Members|VLANs|Warning|Priorities|Tagged|Found Via|Seen Via|Known As/, 220],
   [/Clock ID|Grandmaster|CID|Node ID|Identifier/, 220],
   [/MAC|Chassis|sysObjectID|^Local$|^Remote$/, 170],
   [/IP Address|Address$|DHCP Server|Multicast|^Group$|^Sources?$|^State$|^Status$/, 130],

@@ -1,8 +1,7 @@
 //! Host discovery: an optional UDP sweep to populate the OS neighbor (ARP)
-//! cache, then reading that cache and resolving hostnames.
+//! cache, then reading that cache.
 
 use super::Ctx;
-use crate::limits;
 use crate::net::NetInterface;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::time::Duration;
@@ -20,7 +19,6 @@ pub fn run(ctx: Ctx) {
         for (ip, mac) in neighbor_table(&ctx.iface) {
             ctx.inventory.lock().host_mac(ip, mac, "ARP");
         }
-        resolve_hostnames(&ctx);
         if !ctx.sleep(REFRESH) {
             break;
         }
@@ -40,34 +38,6 @@ fn sweep(ctx: &Ctx) {
     }
     // Give the neighbor cache a moment to fill before it is read.
     ctx.sleep(Duration::from_secs(2));
-}
-
-fn resolve_hostnames(ctx: &Ctx) {
-    let pending: Vec<Ipv4Addr> = {
-        let mut state = ctx.inventory.lock();
-        state
-            .hosts
-            .values_mut()
-            .filter(|h| !h.dns_checked)
-            .map(|h| {
-                h.dns_checked = true;
-                h.ip
-            })
-            .collect()
-    };
-    for ip in pending {
-        if !ctx.running() {
-            return;
-        }
-        let Ok(name) = dns_lookup::lookup_addr(&IpAddr::V4(ip)) else {
-            continue;
-        };
-        if name != ip.to_string() {
-            if let Some(host) = ctx.inventory.lock().hosts.get_mut(&ip) {
-                host.hostname = Some(limits::text(name));
-            }
-        }
-    }
 }
 
 /// Reads the operating system's IPv4 neighbor cache.
