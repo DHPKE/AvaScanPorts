@@ -18,7 +18,8 @@ OPC UA), a DHCP server and a packet analyzer.
 | `ui/` | The AvaScan interface; `ui/web.js` talks to the web server |
 | `avascan-web/` | The web server: serves `ui/` and runs the engine's commands (`POST /api/<command>`) |
 | `linux/` | systemd unit and the installer/updater |
-| `build-armv7.sh` | Builds the ARM binary into `dist/` |
+| `build-armv7.sh` | Builds the 32-bit ARM binary (armhf) into `dist/` |
+| `build-arm64.sh` | Builds the 64-bit ARM binary (arm64) into `dist/` |
 
 ## Security
 
@@ -30,7 +31,9 @@ network capabilities it needs (packet capture, ports below 1024).
 
 ## Install and update
 
-On an armhf Debian 13 device, as root:
+On an ARM Debian 13 device, as root: 32-bit (armhf, e.g. the AMX Enzo) or
+64-bit (arm64, e.g. a Raspberry Pi with Raspberry Pi OS 64-bit). The installer
+picks the binary for the device.
 
 ```sh
 curl -fsSL https://github.com/DHPKE/AvaScanPorts/releases/latest/download/install.sh | sh
@@ -42,23 +45,26 @@ removes it. On the Enzo, use **Install** and **Update** under Apps in the
 WebUI; they run this script.
 
 Every push to `main` builds and tests the code (GitHub Actions) and publishes a
-release with the binary, the unit, the installer and `SHA256SUMS`. The
+release with both binaries, the unit, the installer and `SHA256SUMS`. The
 installer checks the checksums before it changes anything.
 
 ## Building
 
 On Debian 13 amd64 with `gcc-arm-linux-gnueabihf` and the Rust target
-`armv7-unknown-linux-gnueabihf`:
+`armv7-unknown-linux-gnueabihf` (armhf), or `gcc-aarch64-linux-gnu` and
+`aarch64-unknown-linux-gnu` (arm64):
 
 ```sh
 ./build-armv7.sh        # -> dist/avascan-web-armv7
+./build-arm64.sh        # -> dist/avascan-web-arm64
 cargo test --workspace  # on the build machine (needs libpcap-dev)
 ```
 
 Debian 13 armhf uses a 64-bit `time_t`; Rust's `libc` crate still uses the
 32-bit layout on this target, which breaks libpcap's packet headers. The build
 script therefore compiles libpcap itself with the 32-bit layout and links it
-statically, so the device needs no libpcap package.
+statically, so the device needs no libpcap package. The arm64 build links
+libpcap statically too; there both use a 64-bit `time_t`.
 
 For a local look at the interface with sample data, serve `ui/` with any web
 server and open `index.html`.

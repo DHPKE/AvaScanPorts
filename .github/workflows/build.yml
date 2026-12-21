@@ -30,7 +30,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
-      - run: sh -n linux/install.sh && sh -n build-armv7.sh
+      - run: sh -n linux/install.sh && sh -n build-armv7.sh && sh -n build-arm64.sh
 
   armv7:
     name: Build for armhf (Debian 13)
@@ -50,14 +50,55 @@ jobs:
           targets: armv7-unknown-linux-gnueabihf
       - uses: Swatinem/rust-cache@v2
       - run: ./build-armv7.sh
-      - name: Version and checksums
-        run: |
-          echo "r${{ github.run_number }}-$(echo ${{ github.sha }} | cut -c1-7)" > dist/VERSION
-          cp linux/install.sh dist/
-          cd dist && sha256sum VERSION avascan-web-armv7 avascan-web.service install.sh > SHA256SUMS && cat SHA256SUMS VERSION
       - uses: actions/upload-artifact@v4
         with:
           name: avascan-web-armv7
+          if-no-files-found: error
+          path: dist/avascan-web-armv7
+
+  arm64:
+    name: Build for arm64 (Debian 13)
+    needs: check
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the cross compiler
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl xz-utils make flex bison \
+            gcc libc6-dev gcc-aarch64-linux-gnu libc6-dev-arm64-cross binutils-aarch64-linux-gnu
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+      - run: ./build-arm64.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: avascan-web-arm64
+          if-no-files-found: error
+          path: dist/avascan-web-arm64
+
+  # One package for both architectures: install.sh picks the binary for the device.
+  package:
+    name: Package
+    needs: [armv7, arm64]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: avascan-web-*
+          path: dist
+          merge-multiple: true
+      - name: Version and checksums
+        run: |
+          echo "r${{ github.run_number }}-$(echo ${{ github.sha }} | cut -c1-7)" > dist/VERSION
+          cp linux/install.sh linux/avascan-web.service dist/
+          cd dist && sha256sum VERSION avascan-web-armv7 avascan-web-arm64 avascan-web.service install.sh > SHA256SUMS && cat SHA256SUMS VERSION
+      - uses: actions/upload-artifact@v4
+        with:
+          name: avascan-web
           if-no-files-found: error
           path: dist/*
 
@@ -66,7 +107,7 @@ jobs:
   release:
     name: Publish release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: armv7
+    needs: package
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -76,7 +117,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: avascan-web-armv7
+          name: avascan-web
           path: dist
       - name: Publish
         run: |

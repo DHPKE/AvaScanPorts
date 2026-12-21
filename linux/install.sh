@@ -1,6 +1,7 @@
 #!/bin/sh
 # Installs or updates the AvaScan web edition from the latest release of
-# DHPKE/AvaScanPorts, on 32-bit ARM Debian 13 (armhf), as root.
+# DHPKE/AvaScanPorts, on ARM Debian 13 as root: 32-bit (armhf, e.g. the AMX Enzo)
+# or 64-bit (arm64, e.g. a Raspberry Pi with Raspberry Pi OS 64-bit).
 #
 #   install.sh            install, or update when a newer build is out
 #   install.sh --check    only say whether an update is available
@@ -34,7 +35,11 @@ if [ "${1:-}" = "--remove" ]; then
 fi
 
 arch=$(dpkg --print-architecture 2>/dev/null || uname -m)
-case "$arch" in armhf|armv7l) ;; *) die "builds are published for armhf only, this is $arch" ;; esac
+case "$arch" in
+  armhf|armv7l) ASSET=avascan-web-armv7 ;;
+  arm64|aarch64) ASSET=avascan-web-arm64 ;;
+  *) die "builds are published for armhf and arm64 only, this is $arch" ;;
+esac
 command -v curl >/dev/null || die "curl is needed"
 
 tmp=$(mktemp -d)
@@ -55,10 +60,10 @@ fi
 
 say "Downloading AvaScan $latest"
 fetch SHA256SUMS
-fetch avascan-web-armv7
+fetch $ASSET
 fetch avascan-web.service
 # all three files must be listed: a list that leaves one out is refused
-(cd "$tmp" && grep -E '^[0-9a-f]{64}  (VERSION|avascan-web-armv7|avascan-web.service)$' SHA256SUMS > sums &&
+(cd "$tmp" && grep -E "^[0-9a-f]{64}  (VERSION|$ASSET|avascan-web.service)\$" SHA256SUMS > sums &&
   [ "$(wc -l < sums)" -eq 3 ] && sha256sum -c --quiet sums) ||
   die "checksum mismatch - nothing was changed"
 
@@ -68,7 +73,7 @@ if ! id avascan >/dev/null 2>&1; then
 fi
 was_running=no
 systemctl is-active --quiet avascan-web.service && was_running=yes
-install -m 0755 "$tmp/avascan-web-armv7" "$BIN"
+install -m 0755 "$tmp/$ASSET" "$BIN"
 install -m 0644 "$tmp/avascan-web.service" "$UNIT"
 install -d -m 0755 "$(dirname "$VERFILE")"
 install -m 0644 "$tmp/VERSION" "$VERFILE"
