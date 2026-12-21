@@ -433,12 +433,11 @@ function groupedRows(table, rows, { groupBy, groupLabel }, span, rowHtml) {
       const key = `${table.id}\u0001${value}`;
       const open = searching || state.openGroups.has(key);
       const names = [...new Set(members.map((r) => r.cells[label]).filter(Boolean))].join(", ");
-      const links = linkButtons(members.flatMap((r) => r.links), true);
-      const header = `<tr class="group-row${open ? " open" : ""}" data-group="${escapeHtml(key)}"><td colspan="${span}">
-        ${ICONS.chevron}<span class="mono">${escapeHtml(value || `No ${groupBy.toLowerCase()}`)}</span>
-        <span class="group-label">${escapeHtml(names)}</span><span class="group-count">${members.length}</span>
-        <span class="group-links">${links}</span>
-      </td></tr>`;
+      const header = `<tr class="group-row${open ? " open" : ""}" data-group="${escapeHtml(key)}">
+        <td class="group-value">${ICONS.chevron}<span class="mono">${escapeHtml(value || `No ${groupBy.toLowerCase()}`)}</span></td>
+        <td colspan="2"><div class="group-label"><span title="${escapeHtml(names)}">${escapeHtml(names)}</span><span class="group-count">${members.length}</span></div></td>
+        <td colspan="${span - 3}">${groupLinks(members.flatMap((r) => r.links))}</td>
+      </tr>`;
       return header + (open ? members.map(rowHtml).join("") : "");
     })
     .join("");
@@ -459,6 +458,15 @@ function linkButtons(links, compact = false) {
       return `<button class="link-button" data-url="${escapeHtml(l.url)}" title="${escapeHtml(l.label)} — ${escapeHtml(l.url)}">${ICONS[icon]}${text}</button>`;
     })
     .join("");
+}
+
+/** The buttons of a whole group, with a fixed place for each kind so they line up from row to row. */
+function groupLinks(links) {
+  const slots = ["SSH", "VNC", "Web"].map((name) => {
+    const buttons = linkButtons(links.filter((l) => linkKind(l.url).name === name), true);
+    return `<span class="link-slot">${buttons}</span>`;
+  });
+  return `<div class="group-links">${slots.join("")}</div>`;
 }
 
 document.addEventListener("click", (e) => {
