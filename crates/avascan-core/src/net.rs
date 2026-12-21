@@ -103,6 +103,41 @@ pub fn udp_socket(port: u16, groups: &[Ipv4Addr], iface: Ipv4Addr) -> io::Result
     Ok(socket.into())
 }
 
+/// Opens a UDP socket on any free port that sends, multicast included,
+/// through the given interface and times out reads after `timeout`.
+pub fn query_socket(iface: Ipv4Addr, timeout: Duration) -> io::Result<UdpSocket> {
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    socket.bind(&SocketAddrV4::new(iface, 0).into())?;
+    socket.set_multicast_if_v4(&iface)?;
+    socket.set_read_timeout(Some(timeout))?;
+    Ok(socket.into())
+}
+
+/// Largest document read from a device.
+const MAX_BODY: u64 = 1 << 20;
+
+/// An HTTP client for addresses that devices announce: it asks the device
+/// itself, not a proxy, never follows it anywhere else, and never reads more
+/// than a sensible answer.
+pub struct DeviceHttp(ureq::Agent);
+
+impl DeviceHttp {
+    pub fn new() -> Self {
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(3)))
+            .proxy(None)
+            .max_redirects(0);
+        Self(config.build().into())
+    }
+
+    /// The body at `url`, if it answers with success.
+    pub fn get(&self, url: &str) -> Option<String> {
+        let mut response = self.0.get(url).call().ok()?;
+        let body = response.body_mut().with_config().limit(MAX_BODY);
+        body.lossy_utf8(true).read_to_string().ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

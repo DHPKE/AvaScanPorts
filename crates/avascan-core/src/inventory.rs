@@ -4,6 +4,7 @@
 use crate::analyzer::Analyzer;
 use crate::diagnostics::{self, Watch};
 use crate::limits::Capped;
+use crate::names::NameSource;
 use crate::protocols::{ptp::Version, vendor};
 use crate::records::*;
 use serde::Serialize;
@@ -57,10 +58,17 @@ impl State {
         Some(host)
     }
 
-    /// Records the name a host goes by, unless it already has one.
-    pub fn name_host(&mut self, ip: Ipv4Addr, source: &'static str, name: &str) {
-        if let Some(host) = self.host(ip, source).filter(|_| !name.is_empty()) {
-            host.hostname.get_or_insert_with(|| name.to_string());
+    /// Records a name the host at `ip` announced itself.
+    pub fn name_host(&mut self, ip: Ipv4Addr, source: NameSource, name: &str) {
+        if let Some(host) = self.host(ip, source.label()) {
+            host.names.learn(ip, source, name);
+        }
+    }
+
+    /// Records a name for a known host without having heard from the host itself.
+    pub fn learn_name(&mut self, ip: Ipv4Addr, source: NameSource, name: &str) {
+        if let Some(host) = self.hosts.get_mut(&ip) {
+            host.names.learn(ip, source, name);
         }
     }
 
@@ -107,9 +115,40 @@ impl State {
         for p in self.protocols.values_mut() {
             p.share = p.meter.bytes as f64 / total;
         }
+        self.name_hosts_by_mac();
+        self.name_services();
         self.rank_ptp_masters();
         self.describe_multicast();
         diagnostics::update(self);
+    }
+
+    /// Names hosts from what they said before their address was known: DHCP
+    /// requests and LLDP announcements carry only a MAC.
+    fn name_hosts_by_mac(&mut self) {
+        let announced: BTreeMap<_, _> = self
+            .lldp
+            .values()
+            .map(|n| (n.source_mac, n.neighbor.system_name.as_str()))
+            .collect();
+        for host in self.hosts.values_mut() {
+            let Some(mac) = host.mac else { continue };
+            if let Some(client) = self.dhcp.get(&mac) {
+                host.names
+                    .learn(host.ip, NameSource::Dhcp, &client.hostname);
+            }
+            if let Some(name) = announced.get(&mac) {
+                host.names.learn(host.ip, NameSource::Lldp, name);
+            }
+        }
+    }
+
+    /// Shows each service under the current name of its host.
+    fn name_services(&mut self) {
+        for service in self.services.values_mut() {
+            if let Some(host) = self.hosts.get(&service.ip) {
+                service.device = host.display_name();
+            }
+        }
     }
 
     /// Names what each multicast group carries, preferring announced SDP.
@@ -340,6 +379,43 @@ mod tests {
         assert!(s.ptp[&(Version::V2, 0, "b".into())].best_master);
     }
 
+    const MAC: [u8; 6] = [2, 0, 0, 0, 0, 1];
+    const HOST: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 5);
+
+    #[test]
+    fn names_hosts_by_mac_and_services_by_host() {
+        let mut s = State::default();
+        s.host_mac(HOST, MAC, "ARP");
+        s.dhcp.insert(MAC, dhcp_client(MAC, None, "Leased"));
+        s.services.insert(
+            (HOST, 80),
+            Service {
+                ip: HOST,
+                device: String::new(),
+                port: 80,
+                name: "HTTP",
+                detail: String::new(),
+                last_seen: Instant::now(),
+            },
+        );
+        s.tick(1.0);
+        assert_eq!(s.hosts[&HOST].names.describe(), "dev (DHCP)");
+        assert_eq!(s.services[&(HOST, 80)].device, "dev");
+    }
+
+    fn dhcp_client(mac: [u8; 6], address: Option<Ipv4Addr>, state: &'static str) -> DhcpClient {
+        DhcpClient {
+            mac,
+            hostname: "dev".into(),
+            vendor: String::new(),
+            last_message: "",
+            address,
+            server: None,
+            state,
+            last_seen: Instant::now(),
+        }
+    }
+
     #[test]
     fn renders_tables() {
         let inv = Inventory::default();
@@ -356,24 +432,14 @@ mod tests {
             let mut s = inv.lock();
             s.host_mac(Ipv4Addr::new(10, 0, 0, 5), [1; 6], "ARP");
             s.host(Ipv4Addr::new(192, 168, 1, 5), "ARP");
-            let client = |mac, address, state| DhcpClient {
-                mac,
-                hostname: "dev".into(),
-                vendor: String::new(),
-                last_message: "",
-                address,
-                server: None,
-                state,
-                last_seen: Instant::now(),
-            };
             s.dhcp.insert(
                 [1; 6],
-                client([1; 6], Some(Ipv4Addr::new(10, 0, 0, 5)), "Leased"),
+                dhcp_client([1; 6], Some(Ipv4Addr::new(10, 0, 0, 5)), "Leased"),
             );
-            s.dhcp.insert([2; 6], client([2; 6], None, "Waiting"));
+            s.dhcp.insert([2; 6], dhcp_client([2; 6], None, "Waiting"));
             s.dhcp.insert(
                 [3; 6],
-                client([3; 6], Some(Ipv4Addr::new(172, 16, 0, 9)), "Leased"),
+                dhcp_client([3; 6], Some(Ipv4Addr::new(172, 16, 0, 9)), "Leased"),
             );
         }
         let table = inv.network_table(Ipv4Addr::new(10, 0, 0, 1), 24);

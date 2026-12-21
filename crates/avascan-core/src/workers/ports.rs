@@ -3,7 +3,9 @@
 
 use super::Ctx;
 use crate::limits::{self, Capped};
+use crate::names::NameSource;
 use crate::records::Service;
+use crate::util::unescape;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
@@ -81,7 +83,7 @@ fn scan(ctx: &Ctx, jobs: &[(Ipv4Addr, u16, &'static str)]) {
                         return;
                     }
                     match probe(ip, port, name) {
-                        Some(detail) => record(ctx, ip, port, name, detail),
+                        Some(answer) => record(ctx, ip, port, name, answer),
                         None => forget(ctx, ip, port),
                     }
                 }
@@ -90,49 +92,64 @@ fn scan(ctx: &Ctx, jobs: &[(Ipv4Addr, u16, &'static str)]) {
     });
 }
 
+/// What a service said about itself.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Answer {
+    detail: String,
+    /// The title of its web page, when that names the device.
+    page_name: Option<String>,
+}
+
 /// Connects to the port and, for text protocols, reads what identifies the service.
-fn probe(ip: Ipv4Addr, port: u16, name: &str) -> Option<String> {
+fn probe(ip: Ipv4Addr, port: u16, name: &str) -> Option<Answer> {
     let mut stream =
         TcpStream::connect_timeout(&SocketAddr::from((ip, port)), CONNECT_TIMEOUT).ok()?;
     let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
     let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
-    let detail = match name {
+    let answer = match name {
         "HTTP" => {
             let request = format!("GET / HTTP/1.0\r\nHost: {ip}\r\nUser-Agent: AvaScan\r\n\r\n");
             stream
                 .write_all(request.as_bytes())
                 .ok()
-                .map(|_| http_summary(&read_some(&mut stream)))
+                .map(|_| http_answer(&read_some(&mut stream)))
         }
-        "SSH" | "FTP" | "Telnet" => Some(first_line(&read_some(&mut stream))),
+        "SSH" | "FTP" | "Telnet" => Some(Answer {
+            detail: first_line(&read_some(&mut stream)),
+            page_name: None,
+        }),
         _ => None,
     };
-    Some(detail.unwrap_or_default())
+    Some(answer.unwrap_or_default())
 }
 
-fn record(ctx: &Ctx, ip: Ipv4Addr, port: u16, name: &'static str, detail: String) {
+fn record(ctx: &Ctx, ip: Ipv4Addr, port: u16, name: &'static str, answer: Answer) {
     let mut state = ctx.inventory.lock();
     if !state.services.admits(&(ip, port)) {
         return;
     }
-    let hostname = state
-        .hosts
-        .get(&ip)
-        .and_then(|h| h.hostname.clone())
-        .unwrap_or_default();
+    if let Some(page_name) = &answer.page_name {
+        state.learn_name(ip, NameSource::WebPage, page_name);
+    }
+    let (device, given_name) = match state.hosts.get(&ip) {
+        Some(host) => (
+            host.display_name(),
+            host.names.best().unwrap_or_default().to_string(),
+        ),
+        None => Default::default(),
+    };
     let service = Service {
         ip,
-        hostname,
+        device,
         port,
         name,
-        detail,
+        detail: answer.detail,
         last_seen: Instant::now(),
     };
     if !state.services.contains_key(&(ip, port)) {
         state.log("Info", format!("{name} open on {ip}:{port}"));
     }
     let link = service.link();
-    let hostname = service.hostname.clone();
     state.services.insert((ip, port), service);
     if let Some(vendor) = crate::protocols::vendor::tcp(port) {
         crate::ingest::vendor_device(
@@ -140,7 +157,7 @@ fn record(ctx: &Ctx, ip: Ipv4Addr, port: u16, name: &'static str, detail: String
             vendor.name,
             Some(ip),
             ip.to_string(),
-            &hostname,
+            &given_name,
             "",
         );
     }
@@ -193,8 +210,8 @@ fn first_line(text: &str) -> String {
         .collect()
 }
 
-/// Summarises an HTTP response as "page title — server".
-fn http_summary(response: &str) -> String {
+/// Summarises an HTTP response as "page title — server — status".
+fn http_answer(response: &str) -> Answer {
     let (head, body) = response.split_once("\r\n\r\n").unwrap_or((response, ""));
     let server = head
         .lines()
@@ -209,6 +226,10 @@ fn http_summary(response: &str) -> String {
         .next()
         .and_then(|l| l.split_whitespace().nth(1))
         .unwrap_or_default();
+    // The title of an error page names the error, not the device.
+    let page_name = title
+        .clone()
+        .filter(|title| status == "200" && !is_generic_title(title));
     let summary = [
         title,
         server,
@@ -219,7 +240,45 @@ fn http_summary(response: &str) -> String {
     .filter(|s| !s.is_empty())
     .collect::<Vec<_>>()
     .join(" — ");
-    limits::text(summary)
+    Answer {
+        detail: limits::text(summary),
+        page_name,
+    }
+}
+
+/// Whether a page title could belong to any device.
+fn is_generic_title(title: &str) -> bool {
+    const TITLES: &[&str] = &[
+        "login",
+        "log in",
+        "sign in",
+        "home",
+        "index",
+        "main",
+        "status",
+        "welcome",
+        "document",
+        "untitled",
+        "untitled document",
+        "web server",
+        "webserver",
+        "web interface",
+        "iis windows",
+        "iis windows server",
+    ];
+    const BEGINNINGS: &[&str] = &[
+        "index of",
+        "directory listing",
+        "error",
+        "loading",
+        "redirect",
+        "please wait",
+        "welcome to nginx",
+        "test page",
+        "apache2",
+    ];
+    let title = title.to_lowercase();
+    TITLES.contains(&title.as_str()) || BEGINNINGS.iter().any(|b| title.starts_with(b))
 }
 
 fn html_title(body: &str) -> Option<String> {
@@ -227,7 +286,7 @@ fn html_title(body: &str) -> Option<String> {
     let start = lower.find("<title")?;
     let open_end = start + lower[start..].find('>')? + 1;
     let close = open_end + lower[open_end..].find("</title>")?;
-    let title = body[open_end..close]
+    let title = unescape(&body[open_end..close])
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
@@ -242,9 +301,26 @@ mod tests {
     fn summarises_http_response() {
         let response = "HTTP/1.1 200 OK\r\nServer: lighttpd/1.4\r\n\r\n<html><head><TITLE>\n  Stagebox A \n</TITLE>";
         assert_eq!(
-            http_summary(response),
-            "Stagebox A — lighttpd/1.4 — HTTP 200"
+            http_answer(response),
+            Answer {
+                detail: "Stagebox A — lighttpd/1.4 — HTTP 200".into(),
+                page_name: Some("Stagebox A".into()),
+            }
         );
+    }
+
+    #[test]
+    fn takes_names_only_from_pages_that_give_one() {
+        let name = |status, title| {
+            http_answer(&format!(
+                "HTTP/1.1 {status} X\r\n\r\n<title>{title}</title>"
+            ))
+            .page_name
+        };
+        assert_eq!(name(200, "Q&amp;A Mixer").as_deref(), Some("Q&A Mixer"));
+        assert_eq!(name(404, "Not Found"), None);
+        assert_eq!(name(200, "Login"), None);
+        assert_eq!(name(200, "Welcome to nginx!"), None);
     }
 
     #[test]
@@ -258,8 +334,8 @@ mod tests {
             let _ = stream.write_all(b"HTTP/1.0 200 OK\r\n\r\n<title>Amp 1</title>");
         });
         assert_eq!(
-            probe(Ipv4Addr::LOCALHOST, port, "HTTP").as_deref(),
-            Some("Amp 1 — HTTP 200")
+            probe(Ipv4Addr::LOCALHOST, port, "HTTP").map(|a| a.detail),
+            Some("Amp 1 — HTTP 200".into())
         );
     }
 
@@ -272,7 +348,7 @@ mod tests {
     fn builds_links() {
         let service = |port, name| Service {
             ip: Ipv4Addr::new(10, 0, 0, 5),
-            hostname: String::new(),
+            device: String::new(),
             port,
             name,
             detail: String::new(),

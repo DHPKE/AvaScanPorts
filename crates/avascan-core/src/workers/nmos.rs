@@ -3,16 +3,14 @@
 
 use super::Ctx;
 use crate::limits::{self, Capped};
+use crate::names::NameSource;
+use crate::net::DeviceHttp;
 use crate::records::NmosNode;
 use serde_json::Value;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 /// Most APIs queried at once; announcements beyond this wait for the next one.
 const MAX_PROBES: usize = 8;
-/// Largest answer read from an API.
-const MAX_BODY: u64 = 1 << 20;
-const TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Probes running right now, across all scans.
 static PROBES: AtomicUsize = AtomicUsize::new(0);
@@ -64,23 +62,9 @@ pub fn probe_in_background(ctx: &Ctx, role: &'static str, base_url: String, labe
 
 /// Fetches details from an NMOS API and records the result.
 fn probe(ctx: &Ctx, role: &'static str, base_url: &str, label: &str) {
-    // The address comes from an mDNS announcement: never follow it anywhere else,
-    // and never read more than a sensible answer.
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(TIMEOUT))
-        .max_redirects(0)
-        .build()
-        .into();
+    let http = DeviceHttp::new();
     let get = |path: &str| -> Option<Value> {
-        agent
-            .get(&format!("{base_url}{path}"))
-            .call()
-            .ok()?
-            .body_mut()
-            .with_config()
-            .limit(MAX_BODY)
-            .read_json()
-            .ok()
+        serde_json::from_str(&http.get(&format!("{base_url}{path}"))?).ok()
     };
 
     let api = match role {
@@ -133,6 +117,9 @@ fn probe(ctx: &Ctx, role: &'static str, base_url: &str, label: &str) {
         "Info",
         format!("NMOS {role} \"{}\" at {}", node.label, node.address),
     );
+    if let Some(ip) = node.ip().filter(|_| role == "Node") {
+        state.learn_name(ip, NameSource::Nmos, &node.label);
+    }
     state.nmos.insert(key(role, base_url), node);
 }
 
@@ -151,7 +138,7 @@ fn record_registered_nodes(ctx: &Ctx, nodes: &Value, registry: &str) {
         if !state.nmos.admits(&key) {
             return;
         }
-        state.nmos.entry(key).or_insert_with(|| NmosNode {
+        let node = state.nmos.entry(key).or_insert_with(|| NmosNode {
             label: limits::text(n["label"].as_str().unwrap_or_default()),
             role: "Node",
             address,
@@ -162,6 +149,10 @@ fn record_registered_nodes(ctx: &Ctx, nodes: &Value, registry: &str) {
             receivers: None,
             status: format!("Registered at {registry}"),
         });
+        let (ip, label) = (node.ip(), node.label.clone());
+        if let Some(ip) = ip {
+            state.learn_name(ip, NameSource::Nmos, &label);
+        }
     }
 }
 

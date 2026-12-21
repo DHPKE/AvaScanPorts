@@ -6,6 +6,7 @@ pub mod connections;
 pub mod hosts;
 pub mod listeners;
 pub mod mdns;
+pub mod names;
 pub mod nmos;
 pub mod ports;
 pub mod snmp;
@@ -78,12 +79,15 @@ pub fn start_all(ctx: &Ctx) -> Vec<JoinHandle<()>> {
     let mut handles = vec![
         ctx.spawn("mdns", mdns::run),
         ctx.spawn("hosts", hosts::run),
+        ctx.spawn("dns", names::resolve),
         ctx.spawn("connections", connections::run),
         ctx.spawn("capture", capture::run),
         ctx.spawn("ticker", ticker),
     ];
     handles.extend(listeners::start(ctx));
     if ctx.options.active_probing {
+        handles.push(ctx.spawn("names", names::ask));
+        handles.push(ctx.spawn("upnp", names::search_upnp));
         handles.push(ctx.spawn("snmp", snmp::run));
         handles.push(ctx.spawn("ports", ports::run));
     }

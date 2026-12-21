@@ -7,7 +7,6 @@
 mod application;
 mod checks;
 mod dissect;
-mod dns;
 mod search;
 
 pub use dissect::{Field, Layer};

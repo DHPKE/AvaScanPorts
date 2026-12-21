@@ -3,6 +3,7 @@
 use super::{nmos, Ctx};
 use crate::inventory::State;
 use crate::limits::{self, Capped, CappedSet};
+use crate::names::NameSource;
 use crate::records::{DanteDevice, MdnsService, NdiSource};
 use mdns_sd::{IfKind, ResolvedService, ServiceDaemon, ServiceEvent};
 use std::collections::HashSet;
@@ -133,19 +134,25 @@ fn on_resolved(ctx: &Ctx, service: &ResolvedService) {
         .filter(|ip| ctx.iface.is_neighbor(*ip))
         .collect();
     let ip = neighbors.first().or(addresses.first()).copied();
-    let protocol = if service_type == "_ndi._tcp" {
+    let (source, name) = if service_type == "_ndi._tcp" {
         on_ndi(&mut state, ip, service, &instance);
-        Some("NDI")
+        (NameSource::Ndi, parse_ndi_name(&instance).0)
     } else if service_type.starts_with("_netaudio") {
         on_dante(&mut state, ip, service, &service_type, &instance);
-        Some("Dante")
+        let (device, _) = parse_dante_name(&service_type, &instance);
+        (NameSource::Dante, device.to_string())
     } else {
-        None
+        let name = device_name(&service_type, &instance, |key| {
+            service.get_property_val_str(key)
+        });
+        (NameSource::Bonjour, name.unwrap_or_default())
     };
     for ip in &neighbors {
-        state.name_host(*ip, "mDNS", &host);
-        if let Some(protocol) = protocol {
-            state.host(*ip, protocol);
+        state.name_host(*ip, NameSource::Mdns, &host);
+        if source == NameSource::Bonjour {
+            state.learn_name(*ip, source, &name);
+        } else {
+            state.name_host(*ip, source, &name);
         }
     }
     if let (Some(role), Some(ip)) = (nmos::role(&service_type), neighbors.first()) {
@@ -164,11 +171,7 @@ fn on_dante(
     service_type: &str,
     instance: &str,
 ) {
-    // Channel services are named "<channel>@<device>".
-    let (device_name, channel) = match instance.split_once('@') {
-        Some((channel, device)) if service_type == "_netaudio-chan._udp" => (device, Some(channel)),
-        _ => (instance, None),
-    };
+    let (device_name, channel) = parse_dante_name(service_type, instance);
     if !state.dante.admits(&device_name.to_string()) {
         return;
     }
@@ -201,6 +204,47 @@ fn on_dante(
     if let Some(model) = service.get_property_val_str("model") {
         device.model = limits::text(model);
     }
+}
+
+/// Splits a Dante instance into device and channel: channel services are
+/// named "<channel>@<device>", all others after the device.
+fn parse_dante_name<'a>(service_type: &str, instance: &'a str) -> (&'a str, Option<&'a str>) {
+    match instance.split_once('@') {
+        Some((channel, device)) if service_type == "_netaudio-chan._udp" => (device, Some(channel)),
+        _ => (instance, None),
+    }
+}
+
+/// The name a service gives its device, for service types whose instances are
+/// named after the device rather than after what they offer.
+fn device_name<'a>(
+    service_type: &str,
+    instance: &'a str,
+    property: impl Fn(&str) -> Option<&'a str>,
+) -> Option<String> {
+    const NAMED_AFTER_DEVICE: &[&str] = &[
+        "_airplay._tcp",
+        "_companion-link._tcp",
+        "_device-info._tcp",
+        "_smb._tcp",
+        "_afpovertcp._tcp",
+        "_rfb._tcp",
+        "_ipp._tcp",
+        "_ipps._tcp",
+        "_printer._tcp",
+        "_pdl-datastream._tcp",
+        "_hap._tcp",
+        "_http._tcp",
+    ];
+    match service_type {
+        "_googlecast._tcp" => property("fn"),
+        // AirPlay audio: "<MAC>@<name>".
+        "_raop._tcp" => instance.split_once('@').map(|(_, name)| name),
+        _ => NAMED_AFTER_DEVICE
+            .contains(&service_type)
+            .then_some(instance),
+    }
+    .map(str::to_string)
 }
 
 /// NDI instances are named "MACHINE (Source name)".
@@ -237,6 +281,28 @@ fn parse_ndi_name(instance: &str) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_device_names_in_services() {
+        let name = |ty, instance| device_name(ty, instance, |key| (key == "fn").then_some("Lobby"));
+        assert_eq!(
+            name("_airplay._tcp", "Studio TV").as_deref(),
+            Some("Studio TV")
+        );
+        assert_eq!(
+            name("_googlecast._tcp", "Chromecast-1f").as_deref(),
+            Some("Lobby")
+        );
+        assert_eq!(
+            name("_raop._tcp", "A1B2C3D4E5F6@Studio TV").as_deref(),
+            Some("Studio TV")
+        );
+        assert_eq!(name("_osc._udp", "Cue list"), None);
+        assert_eq!(
+            parse_dante_name("_netaudio-chan._udp", "Mic 1@Stagebox"),
+            ("Stagebox", Some("Mic 1"))
+        );
+    }
 
     #[test]
     fn splits_ndi_instance_names() {

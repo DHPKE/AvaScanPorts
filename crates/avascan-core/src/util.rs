@@ -66,6 +66,30 @@ pub fn c_string(buf: &[u8], offset: usize, len: usize) -> String {
     String::from_utf8_lossy(&field[..end]).trim().to_string()
 }
 
+/// The text of the first `<tag>` in an XML document.
+pub fn xml_text(xml: &str, tag: &str) -> Option<String> {
+    let start = xml.find(&format!("<{tag}>"))? + tag.len() + 2;
+    let end = start + xml[start..].find(&format!("</{tag}>"))?;
+    Some(unescape(xml[start..end].trim()))
+}
+
+/// Resolves the character entities common in XML and HTML text.
+pub fn unescape(text: &str) -> String {
+    [
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&apos;", "'"),
+        ("&#39;", "'"),
+        ("&nbsp;", " "),
+        ("&amp;", "&"),
+    ]
+    .iter()
+    .fold(text.to_string(), |text, (entity, character)| {
+        text.replace(entity, character)
+    })
+}
+
 /// Human readable "time since" label, e.g. `4s`, `2m`, `1h`.
 pub fn ago(elapsed: Duration) -> String {
     let s = elapsed.as_secs();

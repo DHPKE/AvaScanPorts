@@ -3,9 +3,8 @@
 
 use super::checks::Sequence;
 use super::dissect::{Dissection, Layer};
-use super::dns;
 use crate::protocols::frame::{Ipv4, Udp};
-use crate::protocols::{artnet, dhcp, lldp, media, ptp, sacn, sap, stp};
+use crate::protocols::{artnet, dhcp, dns, lldp, media, ptp, sacn, sap, stp};
 use crate::util::{be16, be32, hex_colon, join, le16};
 use std::net::Ipv4Addr;
 

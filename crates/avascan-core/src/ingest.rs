@@ -3,6 +3,7 @@
 
 use crate::inventory::State;
 use crate::limits::{self, Capped, CappedSet};
+use crate::names::NameSource;
 use crate::protocols::{artnet, avdecc, dhcp, lldp, ptp, qsys, sacn, sap, vendor};
 use crate::records::*;
 use std::net::Ipv4Addr;
@@ -26,6 +27,7 @@ pub fn udp(state: &mut State, src: Ipv4Addr, dst_port: u16, payload: &[u8]) {
                     &a.name,
                     &a.kind,
                 );
+                state.learn_name(ip, NameSource::Qsys, &a.name);
             }
         }
         dhcp::SERVER_PORT | dhcp::CLIENT_PORT => {
@@ -141,7 +143,7 @@ pub fn artnet_packet(state: &mut State, src: Ipv4Addr, payload: &[u8]) {
                     format!("Art-Net node \"{}\" at {}", node.short_name, node.ip),
                 );
             }
-            state.name_host(node.ip, "Art-Net", &node.short_name);
+            state.name_host(node.ip, NameSource::ArtNet, &node.short_name);
             state.artnet.insert(
                 key,
                 ArtNetNode {
@@ -176,7 +178,7 @@ pub fn sacn_packet(state: &mut State, src: Ipv4Addr, payload: &[u8]) {
         .entry(pkt.cid.clone())
         .or_insert_with(|| SacnSource {
             cid: pkt.cid,
-            name: pkt.source_name,
+            name: pkt.source_name.clone(),
             ip: Some(src),
             universes: Default::default(),
             priority: None,
@@ -193,7 +195,7 @@ pub fn sacn_packet(state: &mut State, src: Ipv4Addr, payload: &[u8]) {
             .into_iter()
             .for_each(|universe| source.universes.insert_capped(universe)),
     }
-    state.host(src, "sACN");
+    state.name_host(src, NameSource::Sacn, &pkt.source_name);
 }
 
 fn dmx_universe(
@@ -370,12 +372,8 @@ pub fn lldp_frame(state: &mut State, source_mac: [u8; 6], payload: &[u8]) {
             vlan.name = name.clone();
         }
     }
-    if let Some(host) = neighbor
-        .management_ip
-        .and_then(|ip| state.host(ip, "LLDP"))
-        .filter(|_| !neighbor.system_name.is_empty())
-    {
-        host.hostname = Some(neighbor.system_name.clone());
+    if let Some(ip) = neighbor.management_ip {
+        state.name_host(ip, NameSource::Lldp, &neighbor.system_name);
     }
     if !state.lldp.contains_key(&key) {
         state.log(
@@ -411,6 +409,6 @@ mod tests {
         let ip = Ipv4Addr::new(10, 0, 0, 9);
         artnet_packet(&mut state, ip, &p);
         assert_eq!(state.artnet.len(), 1);
-        assert_eq!(state.hosts[&ip].hostname.as_deref(), Some("Dim"));
+        assert_eq!(state.hosts[&ip].names.best(), Some("Dim"));
     }
 }
