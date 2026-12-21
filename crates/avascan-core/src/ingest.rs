@@ -185,6 +185,7 @@ pub fn sacn_packet(state: &mut State, src: Ipv4Addr, payload: &[u8]) {
             last_seen: Instant::now(),
         });
     source.last_seen = Instant::now();
+    source.ip = Some(src);
     match pkt.kind {
         sacn::Kind::Data { universe, priority } => {
             source.universes.insert_capped(universe);

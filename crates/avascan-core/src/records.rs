@@ -6,7 +6,7 @@ use crate::util::{ago, bitrate, hex_colon, join, timeticks};
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// A record that can be shown as a row of a table.
 pub trait Row {
@@ -67,24 +67,46 @@ pub struct Host {
     pub mac: Option<[u8; 6]>,
     pub names: Names,
     pub sources: BTreeSet<&'static str>,
-    pub last_seen: Instant,
+    pub found: Instant,
+    /// Last time the host itself was heard from: a packet, an answer or an
+    /// announcement. A listing in the OS neighbour cache does not count.
+    pub last_heard: Option<Instant>,
     pub dns_checked: bool,
     pub open_ports: BTreeSet<u16>,
     pub links: Vec<Link>,
 }
 
 impl Host {
+    /// Silence after which a host counts as offline: long enough for a few liveness probes.
+    pub const OFFLINE_AFTER: Duration = Duration::from_secs(90);
+
     pub fn new(ip: Ipv4Addr) -> Self {
         Self {
             ip,
             mac: None,
             names: Names::default(),
             sources: BTreeSet::new(),
-            last_seen: Instant::now(),
+            found: Instant::now(),
+            last_heard: None,
             dns_checked: false,
             open_ports: BTreeSet::new(),
             links: Vec::new(),
         }
+    }
+
+    /// Whether nothing has been heard from the host for `quiet`.
+    pub fn is_quiet(&self, quiet: Duration) -> bool {
+        self.last_heard.is_none_or(|t| t.elapsed() >= quiet)
+    }
+
+    /// When the host was last heard from, or found if it never was.
+    pub fn last_seen(&self) -> Instant {
+        self.last_heard.unwrap_or(self.found)
+    }
+
+    /// Whether the host has been heard from lately, or was found only just now.
+    pub fn is_online(&self, now: Instant) -> bool {
+        now - self.last_seen() < Self::OFFLINE_AFTER
     }
 }
 
@@ -94,21 +116,28 @@ impl Row for Host {
         "MAC Address",
         "Manufacturer",
         "Name",
+        "Status",
         "Open Ports",
         "Found Via",
         "Known As",
         "Last Seen",
     ];
     fn cells(&self, now: Instant) -> Vec<String> {
+        let status = if self.is_online(now) {
+            "Online"
+        } else {
+            "Offline"
+        };
         vec![
             self.ip.to_string(),
             self.mac.map(|m| hex_colon(&m)).unwrap_or_default(),
             self.manufacturer().to_string(),
             self.display_name(),
+            status.to_string(),
             join(&self.open_ports),
             join(&self.sources),
             self.names.describe(),
-            ago(now - self.last_seen),
+            ago(now - self.last_seen()),
         ]
     }
     fn links(&self) -> Vec<Link> {
@@ -844,7 +873,7 @@ impl NetworkDevice {
             .map(str::to_string)
             .or_else(|| host.map(Host::display_name))
             .unwrap_or_default();
-        let last_seen = [host.map(|h| h.last_seen), client.map(|c| c.last_seen)]
+        let last_seen = [host.map(Host::last_seen), client.map(|c| c.last_seen)]
             .into_iter()
             .flatten()
             .max()

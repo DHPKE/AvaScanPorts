@@ -233,7 +233,7 @@ fn dhcp(s: &State, now: Instant) -> Vec<Finding> {
 fn link_local_hosts(s: &State, now: Instant) -> Vec<Finding> {
     s.hosts
         .values()
-        .filter(|h| h.ip.is_link_local() && recent(h.last_seen, now))
+        .filter(|h| h.ip.is_link_local() && recent(h.last_seen(), now))
         .map(|h| {
             (
                 WARNING,

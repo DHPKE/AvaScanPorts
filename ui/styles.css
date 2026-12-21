@@ -369,8 +369,9 @@ button, input, select { font: inherit; color: inherit; }
 .table[data-table="ptp"] { --highlight: var(--green); }
 .table[data-table="issues"] { --highlight: var(--red); }
 
-/* Severity of an issue: a coloured dot, followed by the label in tables. */
-.severity::before {
+/* Severity of an issue, or whether a device is online: a coloured dot, followed by the label in tables. */
+.severity::before,
+.status::before {
   content: "";
   display: inline-block;
   width: 8px;
@@ -382,6 +383,8 @@ button, input, select { font: inherit; color: inherit; }
 .severity.error::before { background: var(--red); }
 .severity.warning::before { background: var(--orange); }
 .severity.info::before { background: var(--blue); }
+.status.online::before { background: var(--green); }
+.table tbody tr:not(.selected):has(td.status.offline) td { color: var(--label-tertiary); }
 .table tbody tr.highlight td:first-child { box-shadow: inset 3px 0 0 var(--highlight); }
 .table tbody tr.highlight td { color: var(--highlight); }
 .table tbody tr.selected.highlight td { color: white; }

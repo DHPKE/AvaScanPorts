@@ -3,22 +3,28 @@
 
 use crate::analyzer::Analyzer;
 use crate::diagnostics::{self, Watch};
-use crate::limits::Capped;
+use crate::limits::{Capped, CappedSet};
 use crate::names::NameSource;
 use crate::protocols::{ptp::Version, vendor};
 use crate::records::*;
 use serde::Serialize;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::Ipv4Addr;
 use std::sync::{Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const MAX_EVENTS: usize = 500;
+/// How long a device must have been silent at its old address before its MAC
+/// at a new address counts as a move rather than as a second address.
+const MOVE_QUIET: Duration = Duration::from_secs(10);
 
 /// Everything discovered so far, keyed for de-duplication.
 #[derive(Default)]
 pub struct State {
     pub hosts: BTreeMap<Ipv4Addr, Host>,
+    /// Addresses devices moved away from, which the OS neighbour cache can
+    /// keep listing for minutes; dropped once the cache forgets them.
+    pub moved_from: BTreeSet<(Ipv4Addr, [u8; 6])>,
     pub services: BTreeMap<(Ipv4Addr, u16), Service>,
     pub ndi: BTreeMap<String, NdiSource>,
     pub dhcp: BTreeMap<[u8; 6], DhcpClient>,
@@ -46,15 +52,28 @@ pub struct State {
 }
 
 impl State {
-    /// Returns the host for `ip`, creating it, and records how it was found.
-    /// `None` once the table is full and `ip` is not in it.
+    /// Returns the host for `ip`, creating it, and records that it was heard
+    /// from through `source`. `None` once the table is full and `ip` is not in it.
     pub fn host(&mut self, ip: Ipv4Addr, source: &'static str) -> Option<&mut Host> {
+        let host = self.listed_host(ip, source)?;
+        host.last_heard = Some(Instant::now());
+        Some(host)
+    }
+
+    /// Notes that the known host at `ip` answered.
+    pub fn heard(&mut self, ip: Ipv4Addr) {
+        if let Some(host) = self.hosts.get_mut(&ip) {
+            host.last_heard = Some(Instant::now());
+        }
+    }
+
+    /// Like [`State::host`], for a listing that does not prove the host is still there.
+    fn listed_host(&mut self, ip: Ipv4Addr, source: &'static str) -> Option<&mut Host> {
         if !self.hosts.admits(&ip) {
             return None;
         }
         let host = self.hosts.entry(ip).or_insert_with(|| Host::new(ip));
         host.sources.insert(source);
-        host.last_seen = Instant::now();
         Some(host)
     }
 
@@ -72,13 +91,86 @@ impl State {
         }
     }
 
-    /// Records the MAC answering for `ip`, noting a conflict with an earlier one.
+    /// Records the MAC heard answering for `ip`.
     pub fn host_mac(&mut self, ip: Ipv4Addr, mac: [u8; 6], source: &'static str) {
-        let previous = self.hosts.get(&ip).and_then(|h| h.mac);
-        self.watch.address_seen(ip, previous, mac);
-        if let Some(host) = self.host(ip, source) {
-            host.mac = Some(mac);
+        self.moved_from.remove(&(ip, mac));
+        if self.host(ip, source).is_some() {
+            self.bind(ip, mac, |_| true);
         }
+    }
+
+    /// Takes in the OS neighbour cache, which may keep listing an address its
+    /// device has left: such entries are skipped until the cache drops them.
+    pub fn neighbor_cache(&mut self, entries: &[(Ipv4Addr, [u8; 6])], source: &'static str) {
+        let listed: BTreeSet<_> = entries.iter().copied().collect();
+        self.moved_from.retain(|entry| listed.contains(entry));
+        for &(ip, mac) in &listed {
+            if !self.moved_from.contains(&(ip, mac)) && self.listed_host(ip, source).is_some() {
+                self.bind(ip, mac, |other| listed.contains(&(other, mac)));
+            }
+        }
+    }
+
+    /// Gives the host at `ip` its MAC, noting a conflict with a different one,
+    /// and moves the device there from an address it has gone quiet at: one
+    /// heard from less recently, or no longer `listed`.
+    fn bind(&mut self, ip: Ipv4Addr, mac: [u8; 6], listed: impl Fn(Ipv4Addr) -> bool) {
+        let heard_here = self.hosts.get(&ip).and_then(|h| h.last_heard);
+        let left = self
+            .hosts
+            .values()
+            .find(|h| {
+                h.mac == Some(mac)
+                    && h.ip != ip
+                    && h.is_quiet(MOVE_QUIET)
+                    && (h.last_heard < heard_here || !listed(h.ip))
+            })
+            .map(|h| h.ip);
+        if let Some(old) = left {
+            self.move_host(old, ip, mac);
+        }
+        let Some(host) = self.hosts.get_mut(&ip) else {
+            return;
+        };
+        let previous = host.mac.replace(mac);
+        self.watch.address_seen(ip, previous, mac);
+    }
+
+    /// Moves a device that changed its address from `old` to `new`, dropping
+    /// what was learned through the old address and pointing every record
+    /// that names the device at the new one.
+    fn move_host(&mut self, old: Ipv4Addr, new: Ipv4Addr, mac: [u8; 6]) {
+        let Some(moved) = self.hosts.remove(&old) else {
+            return;
+        };
+        self.moved_from.insert_capped((old, mac));
+        let name = moved
+            .names
+            .best()
+            .map_or_else(|| crate::util::hex_colon(&mac), str::to_string);
+        self.log("Info", format!("{name} moved from {old} to {new}"));
+        if let Some(host) = self.hosts.get_mut(&new) {
+            host.names.inherit(moved.names);
+            host.sources.extend(moved.sources);
+        }
+
+        self.services.retain(|(ip, _), _| *ip != old);
+        self.snmp.remove(&old);
+        self.artnet.retain(|(ip, _), _| *ip != old);
+        self.streams.retain(|(origin, _), _| *origin != old);
+        let old_url = format!("{old}:");
+        self.nmos.retain(|_, n| !n.address.starts_with(&old_url));
+
+        let follow = |ip: &mut Option<Ipv4Addr>| {
+            if *ip == Some(old) {
+                *ip = Some(new);
+            }
+        };
+        self.dante.values_mut().for_each(|d| follow(&mut d.ip));
+        self.ndi.values_mut().for_each(|d| follow(&mut d.ip));
+        self.sacn.values_mut().for_each(|d| follow(&mut d.ip));
+        self.ptp.values_mut().for_each(|d| follow(&mut d.ip));
+        self.vendors.values_mut().for_each(|d| follow(&mut d.ip));
     }
 
     /// Appends a line to the activity log.
@@ -380,17 +472,108 @@ mod tests {
     }
 
     const MAC: [u8; 6] = [2, 0, 0, 0, 0, 1];
-    const HOST: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 5);
+    const OLD: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 5);
+    const NEW: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 6);
+
+    /// Makes the host at `ip` look as if it was last heard from a minute ago.
+    fn silence(s: &mut State, ip: Ipv4Addr) {
+        let host = s.hosts.get_mut(&ip).unwrap();
+        host.last_heard = Instant::now().checked_sub(Duration::from_secs(60));
+    }
+
+    fn addresses(s: &State) -> Vec<Ipv4Addr> {
+        s.hosts.keys().copied().collect()
+    }
+
+    #[test]
+    fn follows_a_device_to_its_new_address() {
+        let mut s = State::default();
+        s.host_mac(OLD, MAC, "ARP");
+        s.name_host(OLD, NameSource::Mdns, "stagebox");
+        s.dante.insert(
+            "stagebox".into(),
+            DanteDevice {
+                name: "stagebox".into(),
+                ip: Some(OLD),
+                manufacturer: String::new(),
+                model: String::new(),
+                services: Default::default(),
+                channels: Default::default(),
+                last_seen: Instant::now(),
+            },
+        );
+        s.snmp.insert(OLD, SnmpAgent::default());
+        silence(&mut s, OLD);
+
+        s.host_mac(NEW, MAC, "Traffic");
+        assert_eq!(addresses(&s), [NEW]);
+        assert_eq!(s.hosts[&NEW].names.best(), Some("stagebox"));
+        assert_eq!(s.dante["stagebox"].ip, Some(NEW));
+        assert!(s.snmp.is_empty());
+        assert!(s.watch.address_conflicts.is_empty());
+        assert_eq!(
+            s.events[0].message,
+            "stagebox moved from 10.0.0.5 to 10.0.0.6"
+        );
+    }
+
+    #[test]
+    fn keeps_both_addresses_of_a_device_heard_on_both() {
+        let mut s = State::default();
+        s.host_mac(OLD, MAC, "Traffic");
+        s.host_mac(NEW, MAC, "Traffic");
+        assert_eq!(addresses(&s), [OLD, NEW]);
+    }
+
+    #[test]
+    fn stale_neighbor_cache_entries_do_not_bring_a_device_back() {
+        let mut s = State::default();
+        s.host_mac(OLD, MAC, "ARP");
+        silence(&mut s, OLD);
+        s.host(NEW, "mDNS");
+        let cache = [(OLD, MAC), (NEW, MAC)];
+        s.neighbor_cache(&cache, "ARP");
+        assert_eq!(addresses(&s), [NEW]);
+        s.neighbor_cache(&cache, "ARP");
+        assert_eq!(addresses(&s), [NEW]);
+        assert_eq!(s.hosts[&NEW].mac, Some(MAC));
+    }
+
+    #[test]
+    fn neighbor_cache_alone_moves_a_device_once_it_drops_the_old_entry() {
+        let mut s = State::default();
+        s.neighbor_cache(&[(OLD, MAC)], "ARP");
+        s.neighbor_cache(&[(OLD, MAC), (NEW, MAC)], "ARP");
+        assert_eq!(addresses(&s), [OLD, NEW]);
+        s.neighbor_cache(&[(NEW, MAC)], "ARP");
+        assert_eq!(addresses(&s), [NEW]);
+    }
+
+    #[test]
+    fn marks_hosts_not_heard_from_lately_offline() {
+        let mut s = State::default();
+        s.neighbor_cache(&[(OLD, MAC)], "ARP");
+        s.host(NEW, "mDNS");
+        for host in s.hosts.values_mut() {
+            host.found = Instant::now() - 2 * Host::OFFLINE_AFTER;
+        }
+        s.heard(NEW);
+        let status = |ip| s.hosts[&ip].cells(Instant::now())[4].clone();
+        assert_eq!(
+            (status(OLD), status(NEW)),
+            ("Offline".into(), "Online".into())
+        );
+    }
 
     #[test]
     fn names_hosts_by_mac_and_services_by_host() {
         let mut s = State::default();
-        s.host_mac(HOST, MAC, "ARP");
+        s.host_mac(OLD, MAC, "ARP");
         s.dhcp.insert(MAC, dhcp_client(MAC, None, "Leased"));
         s.services.insert(
-            (HOST, 80),
+            (OLD, 80),
             Service {
-                ip: HOST,
+                ip: OLD,
                 device: String::new(),
                 port: 80,
                 name: "HTTP",
@@ -399,8 +582,8 @@ mod tests {
             },
         );
         s.tick(1.0);
-        assert_eq!(s.hosts[&HOST].names.describe(), "dev (DHCP)");
-        assert_eq!(s.services[&(HOST, 80)].device, "dev");
+        assert_eq!(s.hosts[&OLD].names.describe(), "dev (DHCP)");
+        assert_eq!(s.services[&(OLD, 80)].device, "dev");
     }
 
     fn dhcp_client(mac: [u8; 6], address: Option<Ipv4Addr>, state: &'static str) -> DhcpClient {

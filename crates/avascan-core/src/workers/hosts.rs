@@ -1,23 +1,32 @@
 //! Host discovery: an optional UDP sweep to populate the OS neighbor (ARP)
-//! cache, then reading that cache.
+//! cache, then reading that cache and checking that quiet hosts are still there.
 
 use super::Ctx;
 use crate::net::NetInterface;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::io::ErrorKind;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::time::Duration;
 
 const REFRESH: Duration = Duration::from_secs(10);
 const SWEEP_EVERY: u32 = 6;
 /// UDP discard port: harmless to probe, and any datagram forces ARP resolution.
 const PROBE_PORT: u16 = 9;
+/// Silence after which a host is asked whether it is still there.
+const CHECK_AFTER: Duration = Duration::from_secs(30);
+/// A host answers a TCP connection on this port either by accepting it or by refusing it.
+const CHECK_PORT: u16 = 80;
+const CHECK_TIMEOUT: Duration = Duration::from_millis(500);
+const PARALLEL_CHECKS: usize = 32;
 
 pub fn run(ctx: Ctx) {
     for round in 0u32.. {
         if ctx.options.active_probing && round % SWEEP_EVERY == 0 {
             sweep(&ctx);
         }
-        for (ip, mac) in neighbor_table(&ctx.iface) {
-            ctx.inventory.lock().host_mac(ip, mac, "ARP");
+        let neighbors = neighbor_table(&ctx.iface);
+        ctx.inventory.lock().neighbor_cache(&neighbors, "ARP");
+        if ctx.options.active_probing {
+            check_quiet_hosts(&ctx);
         }
         if !ctx.sleep(REFRESH) {
             break;
@@ -38,6 +47,43 @@ fn sweep(ctx: &Ctx) {
     }
     // Give the neighbor cache a moment to fill before it is read.
     ctx.sleep(Duration::from_secs(2));
+}
+
+/// Knocks on hosts nothing has been heard from lately, so a device that is
+/// still there stays online even when it never speaks up by itself.
+fn check_quiet_hosts(ctx: &Ctx) {
+    let quiet: Vec<Ipv4Addr> = ctx
+        .inventory
+        .lock()
+        .hosts
+        .values()
+        .filter(|h| h.is_quiet(CHECK_AFTER) && ctx.iface.is_neighbor(h.ip))
+        .map(|h| h.ip)
+        .collect();
+    let chunk = quiet.len().div_ceil(PARALLEL_CHECKS).max(1);
+    std::thread::scope(|scope| {
+        for batch in quiet.chunks(chunk) {
+            scope.spawn(move || {
+                for &ip in batch {
+                    if !ctx.running() {
+                        return;
+                    }
+                    if answers(ip) {
+                        ctx.inventory.lock().heard(ip);
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// Whether the host accepts or refuses a TCP connection: either way it is there.
+fn answers(ip: Ipv4Addr) -> bool {
+    let address = SocketAddr::new(IpAddr::V4(ip), CHECK_PORT);
+    match TcpStream::connect_timeout(&address, CHECK_TIMEOUT) {
+        Ok(_) => true,
+        Err(e) => e.kind() == ErrorKind::ConnectionRefused,
+    }
 }
 
 /// Reads the operating system's IPv4 neighbor cache.
