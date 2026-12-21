@@ -12,7 +12,6 @@
 # login (the Enzo WebUI does this at https://<device>:9090/apps/avascan/).
 set -eu
 REPO=${AVASCAN_REPO:-DHPKE/AvaScanPorts}
-BASE=https://github.com/$REPO/releases/latest/download
 BIN=/usr/local/bin/avascan-web
 UNIT=/etc/systemd/system/avascan-web.service
 VERFILE=/usr/local/share/avascan-web/VERSION
@@ -41,6 +40,14 @@ case "$arch" in
   *) die "builds are published for armhf and arm64 only, this is $arch" ;;
 esac
 command -v curl >/dev/null || die "curl is needed"
+
+# Every file from one release: GitHub caches each releases/latest/download link on
+# its own for a while, so right after a release they can point to different releases.
+url=$(curl -fsSL --retry 3 --max-time 30 -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest") ||
+  die "github.com/$REPO cannot be reached"
+tag=${url##*/}
+case $tag in '' | *[!A-Za-z0-9._-]* | latest) die "no release found at github.com/$REPO" ;; esac
+BASE=https://github.com/$REPO/releases/download/$tag
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
