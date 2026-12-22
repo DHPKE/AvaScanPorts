@@ -26,7 +26,7 @@ pub struct State {
     /// keep listing for minutes; dropped once the cache forgets them.
     pub moved_from: BTreeSet<(Ipv4Addr, [u8; 6])>,
     pub services: BTreeMap<(Ipv4Addr, u16), Service>,
-    pub ndi: BTreeMap<String, NdiSource>,
+    pub video: BTreeMap<String, VideoSource>,
     pub dhcp: BTreeMap<[u8; 6], DhcpClient>,
     pub vendors: BTreeMap<(&'static str, String), VendorDevice>,
     pub mdns: BTreeMap<String, MdnsService>,
@@ -37,6 +37,11 @@ pub struct State {
     pub artnet: BTreeMap<(Ipv4Addr, u8), ArtNetNode>,
     pub sacn: BTreeMap<String, SacnSource>,
     pub universes: BTreeMap<(&'static str, u16, Ipv4Addr), Universe>,
+    pub trackers: BTreeMap<(Ipv4Addr, u16), Tracker>,
+    pub projectors: BTreeMap<Ipv4Addr, Projector>,
+    pub link_peers: BTreeMap<String, LinkPeer>,
+    pub clx_decks: BTreeMap<(Ipv4Addr, u8), ClxDeck>,
+    pub oscquery: BTreeMap<String, OscQueryServer>,
     pub lldp: BTreeMap<(String, String), LldpNeighbor>,
     pub snmp: BTreeMap<Ipv4Addr, SnmpAgent>,
     pub connections: Vec<Connection>,
@@ -158,6 +163,11 @@ impl State {
         self.snmp.remove(&old);
         self.artnet.retain(|(ip, _), _| *ip != old);
         self.streams.retain(|(origin, _), _| *origin != old);
+        self.trackers.retain(|(server, _), _| *server != old);
+        self.projectors.remove(&old);
+        self.link_peers.retain(|_, p| p.ip != old);
+        self.clx_decks.retain(|(sender, _), _| *sender != old);
+        self.oscquery.retain(|_, s| s.ip != old);
         let old_url = format!("{old}:");
         self.nmos.retain(|_, n| !n.address.starts_with(&old_url));
 
@@ -167,7 +177,7 @@ impl State {
             }
         };
         self.dante.values_mut().for_each(|d| follow(&mut d.ip));
-        self.ndi.values_mut().for_each(|d| follow(&mut d.ip));
+        self.video.values_mut().for_each(|d| follow(&mut d.ip));
         self.sacn.values_mut().for_each(|d| follow(&mut d.ip));
         self.ptp.values_mut().for_each(|d| follow(&mut d.ip));
         self.vendors.values_mut().for_each(|d| follow(&mut d.ip));
@@ -332,11 +342,14 @@ impl Inventory {
             let devices = s.vendors.values().filter(|d| d.protocol == p.name);
             Table::new(p.id, p.name, devices, now)
         });
+        let video = |protocol| s.video.values().filter(move |v| v.protocol == protocol);
+        let projectors: Vec<_> = s.projectors.iter().collect();
         let mut tables = vec![
             Table::new("issues", "Issues", s.issues.values(), now),
             Table::new("hosts", "Devices", s.hosts.values(), now),
             Table::new("services", "Services & Ports", s.services.values(), now),
-            Table::new("ndi", "NDI", s.ndi.values(), now),
+            Table::new("ndi", "NDI", video("NDI"), now),
+            Table::new("omt", "OMT", video("OMT"), now),
             Table::new("dante", "Dante", s.dante.values(), now),
             Table::new("nmos", "NMOS", s.nmos.values(), now),
             Table::new("streams", "AES67 / SAP", s.streams.values(), now),
@@ -344,6 +357,11 @@ impl Inventory {
             Table::new("artnet", "Art-Net", s.artnet.values(), now),
             Table::new("sacn", "sACN", s.sacn.values(), now),
             Table::new("universes", "DMX Universes", s.universes.values(), now),
+            Table::new("projectors", "Projectors", projectors.iter(), now),
+            Table::new("psn", "PosiStageNet", s.trackers.values(), now),
+            Table::new("ableton-link", "Ableton Link", s.link_peers.values(), now),
+            Table::new("oscquery", "OSCQuery", s.oscquery.values(), now),
+            Table::new("clx", "CLX Decks", s.clx_decks.values(), now),
             Table::new("mdns", "mDNS Services", s.mdns.values(), now),
             Table::new("lldp", "LLDP Neighbors", s.lldp.values(), now),
             Table::new("dhcp", "DHCP", s.dhcp.values(), now),

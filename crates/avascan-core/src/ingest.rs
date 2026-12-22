@@ -4,7 +4,9 @@
 use crate::inventory::State;
 use crate::limits::{self, Capped, CappedSet};
 use crate::names::NameSource;
-use crate::protocols::{artnet, avdecc, dhcp, lldp, ptp, qsys, sacn, sap, vendor};
+use crate::protocols::{
+    ableton_link, artnet, avdecc, clx, dhcp, lldp, psn, ptp, qsys, sacn, sap, vendor,
+};
 use crate::records::*;
 use std::net::Ipv4Addr;
 use std::time::Instant;
@@ -16,6 +18,9 @@ pub fn udp(state: &mut State, src: Ipv4Addr, dst_port: u16, payload: &[u8]) {
         sap::PORT => sap_announcement(state, payload),
         artnet::PORT => artnet_packet(state, src, payload),
         sacn::PORT => sacn_packet(state, src, payload),
+        psn::PORT => psn_packet(state, src, payload),
+        ableton_link::PORT => link_message(state, src, payload),
+        clx::PORT => clx_packet(state, src, payload),
         qsys::PORT => {
             if let Some(a) = qsys::parse(payload) {
                 let ip = a.lan_a.unwrap_or(src);
@@ -223,6 +228,105 @@ fn dmx_universe(
         .add(len);
 }
 
+/// Records what a PosiStageNet server tracks.
+pub fn psn_packet(state: &mut State, src: Ipv4Addr, payload: &[u8]) {
+    let Some(packet) = psn::parse(payload) else {
+        return;
+    };
+    if state.host(src, "PosiStageNet").is_none() {
+        return;
+    }
+    match packet {
+        psn::Packet::Info { system, trackers } => {
+            for (id, name) in trackers {
+                if let Some(tracker) = tracker(state, src, id) {
+                    tracker.system = system.clone();
+                    tracker.name = name;
+                }
+            }
+        }
+        psn::Packet::Data { trackers } => {
+            for (id, position) in trackers {
+                if let Some(tracker) = tracker(state, src, id) {
+                    tracker.position = position.or(tracker.position);
+                }
+            }
+        }
+    }
+}
+
+/// The record of a tracker, just heard about, unless the table is full.
+fn tracker(state: &mut State, server: Ipv4Addr, id: u16) -> Option<&mut Tracker> {
+    let key = (server, id);
+    if !state.trackers.admits(&key) {
+        return None;
+    }
+    if !state.trackers.contains_key(&key) {
+        state.log("Info", format!("PosiStageNet tracker {id} from {server}"));
+    }
+    let tracker = state.trackers.entry(key).or_insert_with(|| Tracker {
+        system: String::new(),
+        server,
+        id,
+        name: String::new(),
+        position: None,
+        last_seen: Instant::now(),
+    });
+    tracker.last_seen = Instant::now();
+    Some(tracker)
+}
+
+/// Records an Ableton Link peer, or removes one that says goodbye.
+pub fn link_message(state: &mut State, src: Ipv4Addr, payload: &[u8]) {
+    let Some(message) = ableton_link::parse(payload) else {
+        return;
+    };
+    if message.kind == ableton_link::Kind::ByeBye {
+        state.link_peers.remove(&message.peer);
+        return;
+    }
+    if !state.link_peers.admits(&message.peer) {
+        return;
+    }
+    if !state.link_peers.contains_key(&message.peer) {
+        state.log("Info", format!("Ableton Link peer at {src}"));
+    }
+    state.link_peers.insert(
+        message.peer.clone(),
+        LinkPeer {
+            id: message.peer,
+            ip: src,
+            session: message.session.unwrap_or_default(),
+            tempo: message.tempo,
+            playing: message.playing,
+            last_seen: Instant::now(),
+        },
+    );
+    state.host(src, "Ableton Link");
+}
+
+/// Records a DJ deck. Playback state and track data arrive in separate packets.
+pub fn clx_packet(state: &mut State, src: Ipv4Addr, payload: &[u8]) {
+    let Some(news) = clx::parse(payload) else {
+        return;
+    };
+    let key = (src, news.number);
+    if !state.clx_decks.admits(&key) {
+        return;
+    }
+    if !state.clx_decks.contains_key(&key) {
+        state.log("Info", format!("CLX deck {} from {src}", news.number));
+    }
+    let record = state.clx_decks.entry(key).or_insert_with(|| ClxDeck {
+        sender: src,
+        deck: clx::Deck::default(),
+        last_seen: Instant::now(),
+    });
+    record.last_seen = Instant::now();
+    record.deck.update(news);
+    state.host(src, "CLX");
+}
+
 /// Tracks DHCP clients and which server, if any, answers them.
 pub fn dhcp_message(state: &mut State, msg: &dhcp::Message) {
     use dhcp::MessageType::*;
@@ -398,6 +502,39 @@ pub fn lldp_frame(state: &mut State, source_mac: [u8; 6], payload: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SRC: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 5);
+
+    #[test]
+    fn joins_tracker_names_and_positions() {
+        let mut state = State::default();
+        udp(&mut state, SRC, psn::PORT, &psn::tests::info_packet());
+        udp(&mut state, SRC, psn::PORT, &psn::tests::data_packet());
+        let tracker = &state.trackers[&(SRC, 7)];
+        assert_eq!(
+            (tracker.name.as_str(), tracker.system.as_str()),
+            ("Singer", "Stage left")
+        );
+        assert_eq!(tracker.position, Some([1.5, 0.0, -2.0]));
+        assert!(state.hosts.contains_key(&SRC));
+    }
+
+    #[test]
+    fn follows_link_peers_until_they_leave() {
+        let mut state = State::default();
+        let message = ableton_link::tests::message;
+        udp(&mut state, SRC, ableton_link::PORT, &message(1));
+        assert_eq!(state.link_peers.values().next().unwrap().tempo, Some(125.0));
+        udp(&mut state, SRC, ableton_link::PORT, &message(3));
+        assert!(state.link_peers.is_empty());
+    }
+
+    #[test]
+    fn records_clx_decks() {
+        let mut state = State::default();
+        udp(&mut state, SRC, clx::PORT, &clx::tests::deck_packet());
+        assert_eq!(state.clx_decks[&(SRC, 2)].deck.bpm, Some(128.0));
+    }
 
     #[test]
     fn art_poll_reply_creates_node_and_host() {

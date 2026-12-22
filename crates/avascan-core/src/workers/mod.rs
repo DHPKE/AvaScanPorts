@@ -8,7 +8,10 @@ pub mod listeners;
 pub mod mdns;
 pub mod names;
 pub mod nmos;
+pub mod oscquery;
+pub mod pjlink;
 pub mod ports;
+pub mod probes;
 pub mod snmp;
 
 use crate::inventory::Inventory;
@@ -90,6 +93,7 @@ pub fn start_all(ctx: &Ctx) -> Vec<JoinHandle<()>> {
         handles.push(ctx.spawn("upnp", names::search_upnp));
         handles.push(ctx.spawn("snmp", snmp::run));
         handles.push(ctx.spawn("ports", ports::run));
+        handles.push(ctx.spawn("pjlink", pjlink::run));
     }
     handles.into_iter().flatten().collect()
 }

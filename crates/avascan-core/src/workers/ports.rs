@@ -24,9 +24,11 @@ pub const PORTS: &[(u16, &str)] = &[
     (1883, "MQTT"),
     (1935, "RTMP"),
     (2202, "Shure Control"),
+    (3040, "WATCHOUT"),
     (3389, "RDP"),
     (3804, "HiQnet"),
-    (4352, "PJLink"),
+    (crate::pjlink::PORT, "PJLink"),
+    (5343, "Stream Deck Dock"),
     (5900, "VNC"),
     (5960, "NDI"),
     (8000, "HTTP"),
@@ -37,6 +39,7 @@ pub const PORTS: &[(u16, &str)] = &[
     (41794, "Crestron CIP"),
     (49280, "Yamaha RCP"),
     (51325, "A&H dLive"),
+    (53000, "QLab"),
 ];
 
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(400);

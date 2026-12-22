@@ -26,6 +26,9 @@ const VENDORS = [
   ["vendor-bose", "Bose ControlSpace", []],
   ["vendor-dlive", "Allen & Heath dLive", []],
   ["vendor-yamaha", "Yamaha RCP", []],
+  ["vendor-watchout", "WATCHOUT", [[["watchout-prod", "192.168.10.92", "", "192.168.10.92", "1m"]]]],
+  ["vendor-qlab", "QLab", []],
+  ["vendor-streamdeck", "Stream Deck Network Dock", []],
 ];
 
 const SNAPSHOT = {
@@ -107,6 +110,28 @@ const SNAPSHOT = {
       [["sACN", "1", "192.168.10.80", "17 223", "102.4 kb/s"]],
       [["Art-Net", "0", "192.168.10.80", "16 980", "98.1 kb/s"]],
     ]),
+    t("omt", "OMT", ["Source", "Machine", "IP Address", "Port", "Last Seen"], [
+      [["Stage camera", "VMIX-PC", "192.168.10.91", "6400", "3s"]],
+    ]),
+    t("projectors", "Projectors", ["Name", "IP Address", "Manufacturer", "Model", "Power", "Input", "Lamp Hours", "Faults", "Status", "PJLink Class", "Firmware", "Last Asked"], [
+      [["Screen left", "192.168.10.101", "Epson", "EB-L1505U", "On", "Digital 1", "1200 h", "None", "Reachable", "2", "1.04", "12s"]],
+      [["Screen right", "192.168.10.102", "Panasonic", "PT-RZ120", "Standby", "", "860 h", "Filter warning", "Reachable", "1", "", "12s"]],
+      [["", "192.168.10.103", "", "", "", "", "", "", "Password required", "", "", "12s"]],
+    ]),
+    t("psn", "PosiStageNet", ["Tracker", "Number", "IP Address", "System", "Position", "Last Seen"], [
+      [["Singer", "1", "192.168.10.110", "Stage left", "1.52, 0.00, -2.10 m", "0s"]],
+      [["Drum riser", "2", "192.168.10.110", "Stage left", "-3.00, 0.40, 1.25 m", "0s"]],
+    ]),
+    t("oscquery", "OSCQuery", ["Name", "IP Address", "Port", "OSC Port", "Transport", "OSC Methods", "Extensions", "Status", "Last Seen"], [
+      [["MadMapper", "192.168.10.91", "8010", "8010", "UDP", "412", "ACCESS, LISTEN, RANGE, VALUE", "Reachable", "4s"]],
+    ]),
+    t("ableton-link", "Ableton Link", ["IP Address", "Peer ID", "Session ID", "Tempo", "Transport", "Last Seen"], [
+      [["192.168.10.5", "4b:3e:61:22:5a:70:41:33", "4b:3e:61:22:5a:70:41:33", "125.00 BPM", "Playing", "1s"]],
+      [["192.168.10.91", "52:6f:2d:33:48:21:7a:44", "4b:3e:61:22:5a:70:41:33", "125.00 BPM", "Playing", "1s"]],
+    ]),
+    t("clx", "CLX Decks", ["Deck", "IP Address", "Title", "Artist", "Tempo", "Position", "Length", "Last Seen"], [
+      [["1", "192.168.10.120", "Opening", "House Band", "125.00 BPM", "1:42", "5:10", "0s"]],
+    ]),
     t("mdns", "mDNS Services", ["Instance", "Service", "Host", "Address", "Port", "TXT"], [
       [["Stagebox-A", "_netaudio-arc._udp", "Stagebox-A.local", "192.168.10.31", "4440", "arcp_vers=2.7.41 router_info=Brooklyn_II"]],
       [["Gateway 2110", "_nmos-node._tcp", "gw2110.local", "192.168.10.61", "80", "api_proto=http api_ver=v1.3"]],
@@ -169,6 +194,8 @@ const TOOL_LOG = [
   ["mqtt-broker", "info", "192.168.10.40:51522", "Subscribed to stage/#", ""],
   ["mqtt-broker", "in", "192.168.10.40:51522 stage/mic1/battery", "{\"level\": 80}", "7b 22 6c 65 76 65 6c 22 3a 20 38 30 7d"],
   ["mqtt-broker", "out", "stage/mic1/mute", "true", "74 72 75 65"],
+  ["pjlink-client", "out", "192.168.10.101:4352", "%1POWR ?", ""],
+  ["pjlink-client", "in", "192.168.10.101:4352", "On (1)", ""],
   ["modbus-client", "info", "192.168.10.60:502", "Connected", ""],
   ["modbus-client", "out", "192.168.10.60:502", "FC3 Read holding registers 0–5 (unit 1)", ""],
   ["modbus-client", "in", "192.168.10.60:502", "Holding registers 0–5: 230 231 229 50 0 1", ""],

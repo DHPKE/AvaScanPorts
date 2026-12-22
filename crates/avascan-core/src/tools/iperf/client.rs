@@ -557,10 +557,8 @@ mod tests {
         let tools = Tools::default();
         tools
             .start(ToolConfig {
-                kind: Kind::Iperf3Client,
-                port,
                 host: "127.0.0.1".into(),
-                folder: String::new(),
+                ..ToolConfig::new(Kind::Iperf3Client, port)
             })
             .unwrap();
         let outgoing = Outgoing {
@@ -584,18 +582,10 @@ mod tests {
     #[test]
     fn tests_against_its_own_server() {
         use crate::tools::{Kind, Tools};
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|l| l.local_addr())
-            .unwrap()
-            .port();
+        let port = crate::tools::tests::free_port();
         let tools = Tools::default();
         tools
-            .start(ToolConfig {
-                kind: Kind::Iperf3Server,
-                port,
-                host: String::new(),
-                folder: String::new(),
-            })
+            .start(ToolConfig::new(Kind::Iperf3Server, port))
             .unwrap();
         for command in ["-t 1", "-t 1 -R -P 2"] {
             let log = run_client(port, command);

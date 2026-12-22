@@ -2,6 +2,8 @@
 //! and protocol classification for traffic statistics.
 
 use super::vendor::{self, VendorProtocol};
+use super::{ableton_link, clx, osc, psn};
+use crate::pjlink;
 use crate::util::{be16, ipv4};
 use std::net::Ipv4Addr;
 
@@ -189,6 +191,8 @@ fn classify_ipv4(ip: &Ipv4) -> &'static str {
             Some(udp) => udp_service(udp.dst_port)
                 .or(udp_service(udp.src_port))
                 .or_else(|| ip.vendor_endpoint().map(|(vendor, _)| vendor.name))
+                .or_else(|| is_psn(ip, &udp).then_some("PosiStageNet"))
+                .or_else(|| osc::decode(udp.payload).map(|_| "OSC"))
                 .or_else(|| is_rtp(ip, &udp).then_some("RTP (AES67/ST 2110)"))
                 .unwrap_or("UDP"),
             None => "UDP",
@@ -219,6 +223,9 @@ pub fn udp_service(port: u16) -> Option<&'static str> {
         137 | 138 => "NetBIOS",
         3702 => "WS-Discovery",
         514 => "Syslog",
+        ableton_link::PORT => "Ableton Link",
+        clx::PORT => "CLX",
+        pjlink::PORT => "PJLink",
         _ => return None,
     })
 }
@@ -266,9 +273,16 @@ fn tcp_service(port: u16) -> Option<&'static str> {
         554 => "RTSP",
         445 => "SMB",
         3389 => "RDP",
+        1883 => "MQTT",
         1935 => "RTMP",
+        pjlink::PORT => "PJLink",
         _ => return None,
     })
+}
+
+/// The PosiStageNet port is also a common ephemeral port, so the content must fit too.
+fn is_psn(ip: &Ipv4, udp: &Udp) -> bool {
+    ip.dst.is_multicast() && udp.dst_port == psn::PORT && psn::parse(udp.payload).is_some()
 }
 
 /// Heuristic: multicast UDP with an RTP version 2 header.
@@ -330,6 +344,29 @@ mod tests {
     fn classifies_untagged_sacn() {
         let raw = udp_frame(None, [239, 255, 0, 1], 5568);
         assert_eq!(classify(&parse(&raw).unwrap()), "sACN");
+    }
+
+    #[test]
+    fn recognises_protocols_without_a_port_of_their_own() {
+        let packet = |dst: [u8; 4], port: u16, content: &[u8]| {
+            let mut payload = [port.to_be_bytes(), port.to_be_bytes(), [0; 2], [0; 2]].concat();
+            payload.extend(content);
+            classify_ipv4(&Ipv4 {
+                src: Ipv4Addr::new(10, 0, 0, 2),
+                dst: dst.into(),
+                protocol: 17,
+                payload: &payload,
+            })
+        };
+        let osc = osc::encode("/go", "1");
+        assert_eq!(packet([10, 0, 0, 3], 53000, &osc), "OSC");
+        assert_eq!(packet([10, 0, 0, 3], 53000, b"/not osc"), "UDP");
+        let tracking = psn::tests::data_packet();
+        assert_eq!(
+            packet([236, 10, 10, 10], psn::PORT, &tracking),
+            "PosiStageNet"
+        );
+        assert_eq!(packet([10, 0, 0, 3], psn::PORT, &[0; 20]), "UDP");
     }
 
     #[test]

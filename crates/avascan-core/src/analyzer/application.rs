@@ -4,7 +4,9 @@
 use super::checks::Sequence;
 use super::dissect::{Dissection, Layer};
 use crate::protocols::frame::{Ipv4, Udp};
-use crate::protocols::{artnet, dhcp, dns, lldp, media, ptp, sacn, sap, stp};
+use crate::protocols::{
+    ableton_link, artnet, clx, dhcp, dns, lldp, media, osc, psn, ptp, sacn, sap, stp,
+};
 use crate::util::{be16, be32, hex_colon, join, le16};
 use std::net::Ipv4Addr;
 
@@ -283,6 +285,95 @@ pub fn ntp(d: &mut Dissection, p: &[u8], start: usize) {
     if leap == 3 && matches!(mode, 4 | 5) {
         d.problem("NTP server is not synchronized");
     }
+    d.push(layer);
+}
+
+pub fn stage_tracking(d: &mut Dissection, p: &[u8], start: usize) {
+    let Some(packet) = psn::parse(p) else {
+        return d.malformed("Malformed PosiStageNet packet");
+    };
+    let mut layer = Layer::new("PosiStageNet", start, p.len());
+    match packet {
+        psn::Packet::Info { system, trackers } => {
+            layer.field("Message", "Info").field("System", &system);
+            for (id, name) in &trackers {
+                layer.field("Tracker", format!("{id}: {name}"));
+            }
+            d.info(format!("Tracker names of {system}: {}", trackers.len()));
+        }
+        psn::Packet::Data { trackers } => {
+            layer.field("Message", "Data");
+            for (id, position) in &trackers {
+                let position = position.map_or("no position".into(), psn::describe);
+                layer.field("Tracker", format!("{id}: {position}"));
+            }
+            d.info(format!("Tracker positions: {}", trackers.len()));
+        }
+    }
+    d.push(layer);
+}
+
+pub fn ableton_link(d: &mut Dissection, p: &[u8], start: usize) {
+    // The same port also carries clock measurements, which are not decoded.
+    let Some(message) = ableton_link::parse(p) else {
+        return;
+    };
+    let kind = match message.kind {
+        ableton_link::Kind::Alive => "Alive",
+        ableton_link::Kind::Response => "Response",
+        ableton_link::Kind::ByeBye => "Bye-bye",
+    };
+    let tempo = message.tempo.map(|bpm| format!("{bpm:.2} BPM"));
+    let mut layer = Layer::new("Ableton Link", start, p.len());
+    layer
+        .field("Message", kind)
+        .field("Peer", &message.peer)
+        .optional("Session", message.session.as_ref())
+        .optional("Tempo", tempo.as_ref())
+        .optional("Playing", message.playing)
+        .optional("Measurement endpoint", message.endpoint);
+    d.info(match tempo {
+        Some(tempo) => format!("{kind} from peer {}, {tempo}", message.peer),
+        None => format!("{kind} from peer {}", message.peer),
+    });
+    d.push(layer);
+}
+
+pub fn clx_deck(d: &mut Dissection, p: &[u8], start: usize) {
+    let mut layer = Layer::new("CLX", start, p.len());
+    match clx::parse(p) {
+        Some(deck) => {
+            layer
+                .field("Deck", deck.number)
+                .optional("Title", deck.title.as_ref())
+                .optional("Artist", deck.artist.as_ref())
+                .optional("BPM", deck.bpm)
+                .optional("Position", deck.position)
+                .optional("Length", deck.length);
+            d.info(match &deck.title {
+                Some(title) => format!("Deck {}: {title}", deck.number),
+                None => format!("Deck {}", deck.number),
+            });
+        }
+        None => {
+            layer.optional("Packet type", p.first());
+            d.info("CLX message");
+        }
+    }
+    d.push(layer);
+}
+
+pub fn open_sound_control(d: &mut Dissection, p: &[u8], start: usize) {
+    let messages = osc::decode(p).unwrap_or_default();
+    let mut layer = Layer::new("OSC", start, p.len());
+    for message in &messages {
+        layer.field("Message", message);
+    }
+    let more = match messages.len() {
+        0 | 1 => String::new(),
+        n => format!(" and {} more", n - 1),
+    };
+    d.info(messages.into_iter().next().unwrap_or_default() + &more);
     d.push(layer);
 }
 

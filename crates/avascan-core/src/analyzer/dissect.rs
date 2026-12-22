@@ -2,8 +2,8 @@
 //! timing protocols AvaScan knows, and notes what is wrong with it.
 
 use super::application::{
-    announcement, art_net, dhcp_message, dns_message, lldp_neighbor, ntp, ptp_message, rtp,
-    spanning_tree, streaming_acn, text,
+    ableton_link, announcement, art_net, clx_deck, dhcp_message, dns_message, lldp_neighbor, ntp,
+    open_sound_control, ptp_message, rtp, spanning_tree, stage_tracking, streaming_acn, text,
 };
 use super::checks::{self, Sequence};
 use super::Summary;
@@ -470,6 +470,10 @@ fn udp(d: &mut Dissection, ip: &Ipv4, start: usize) {
         "mDNS" | "DNS" | "LLMNR" => dns_message(d, udp.payload, start),
         "SAP" => announcement(d, udp.payload, start),
         "NTP" => ntp(d, udp.payload, start),
+        "PosiStageNet" => stage_tracking(d, udp.payload, start),
+        "Ableton Link" => ableton_link(d, udp.payload, start),
+        "CLX" => clx_deck(d, udp.payload, start),
+        "OSC" => open_sound_control(d, udp.payload, start),
         RTP_NAME => rtp(d, ip, &udp, start),
         // Protocols that talk in lines of text: SSDP, SIP, syslog and the like.
         _ if !port(0) => text(d, udp.payload),
@@ -506,6 +510,7 @@ fn ipv6(d: &mut Dissection, p: &[u8], start: usize) {
 mod tests {
     use super::super::tests::udp_frame;
     use super::*;
+    use crate::protocols::{ableton_link, clx, osc, psn};
 
     fn field<'a>(d: &'a Dissection, layer: &str, name: &str) -> &'a str {
         let layer = d
@@ -634,8 +639,30 @@ mod tests {
     }
 
     #[test]
+    fn decodes_show_control() {
+        let info = |port, payload: &[u8]| {
+            dissect(&udp_frame([236, 10, 10, 10], port, port, payload))
+                .summary
+                .info
+        };
+        let tracking = psn::tests::data_packet();
+        assert_eq!(info(psn::PORT, &tracking), "Tracker positions: 1");
+        let peer = ableton_link::tests::message(1);
+        assert!(info(ableton_link::PORT, &peer).ends_with("125.00 BPM"));
+        let deck = clx::tests::deck_packet();
+        assert_eq!(info(clx::PORT, &deck), "Deck 2");
+        assert_eq!(info(8000, &osc::encode("/go", "1")), "/go 1");
+    }
+
+    #[test]
     fn never_panics_on_damaged_frames() {
-        let payloads: [(u16, &[u8]); 6] = [
+        let (tracking, deck) = (psn::tests::data_packet(), clx::tests::deck_packet());
+        let (peer, message) = (ableton_link::tests::message(1), osc::encode("/go", "1 a"));
+        let payloads: [(u16, &[u8]); 10] = [
+            (psn::PORT, &tracking),
+            (clx::PORT, &deck),
+            (ableton_link::PORT, &peer),
+            (8000, &message),
             (319, &[0; 40]),
             (6454, b"Art-Net\0"),
             (5568, &[1; 30]),

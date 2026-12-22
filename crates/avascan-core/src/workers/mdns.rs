@@ -1,10 +1,11 @@
-//! DNS-SD over mDNS: generic service browsing plus Dante and NMOS detection.
+//! DNS-SD over mDNS: generic service browsing plus detection of Dante, NMOS, NDI,
+//! OMT and OSCQuery.
 
-use super::{nmos, Ctx};
+use super::{nmos, oscquery, Ctx};
 use crate::inventory::State;
 use crate::limits::{self, Capped, CappedSet};
 use crate::names::NameSource;
-use crate::records::{DanteDevice, MdnsService, NdiSource};
+use crate::records::{DanteDevice, MdnsService, VideoSource};
 use mdns_sd::{IfKind, ResolvedService, ServiceDaemon, ServiceEvent};
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr};
@@ -19,6 +20,7 @@ const MAX_BROWSED_TYPES: usize = 256;
 /// Types browsed even if a device does not answer the meta query.
 const KNOWN_TYPES: &[&str] = &[
     "_ndi._tcp.local.",
+    "_omt._tcp.local.",
     "_netaudio-arc._udp.local.",
     "_netaudio-cmc._udp.local.",
     "_netaudio-dbc._udp.local.",
@@ -32,6 +34,7 @@ const KNOWN_TYPES: &[&str] = &[
     "_http._tcp.local.",
     "_workstation._tcp.local.",
     "_osc._udp.local.",
+    "_oscjson._tcp.local.",
     "_apple-midi._udp.local.",
     "_snmp._udp.local.",
 ];
@@ -67,7 +70,8 @@ pub fn run(ctx: Ctx) {
                     ServiceEvent::ServiceRemoved(_, fullname) => {
                         let mut state = ctx.inventory.lock();
                         state.mdns.remove(&fullname);
-                        state.ndi.remove(&fullname);
+                        state.video.remove(&fullname);
+                        state.oscquery.remove(&fullname);
                     }
                     _ => {}
                 }
@@ -134,9 +138,9 @@ fn on_resolved(ctx: &Ctx, service: &ResolvedService) {
         .filter(|ip| ctx.iface.is_neighbor(*ip))
         .collect();
     let ip = neighbors.first().or(addresses.first()).copied();
-    let (source, name) = if service_type == "_ndi._tcp" {
-        on_ndi(&mut state, ip, service, &instance);
-        (NameSource::Ndi, parse_ndi_name(&instance).0)
+    let (source, name) = if let Some(source) = video_protocol(&service_type) {
+        on_video(&mut state, source.label(), ip, service, &instance);
+        (source, parse_video_name(&instance).0)
     } else if service_type.starts_with("_netaudio") {
         on_dante(&mut state, ip, service, &service_type, &instance);
         let (device, _) = parse_dante_name(&service_type, &instance);
@@ -155,11 +159,25 @@ fn on_resolved(ctx: &Ctx, service: &ResolvedService) {
             state.name_host(*ip, source, &name);
         }
     }
-    if let (Some(role), Some(ip)) = (nmos::role(&service_type), neighbors.first()) {
+    let Some(&ip) = neighbors.first() else {
+        return;
+    };
+    if let Some(role) = nmos::role(&service_type) {
         let url = format!("http://{ip}:{}", service.port);
         if !state.nmos.contains_key(&nmos::key(role, &url)) {
             drop(state);
             nmos::probe_in_background(ctx, role, url, instance);
+        }
+    } else if service_type == oscquery::SERVICE_TYPE {
+        match state.oscquery.get_mut(&service.fullname) {
+            Some(known) if (known.ip, known.port) == (ip, service.port) => {
+                known.last_seen = Instant::now();
+            }
+            _ => {
+                drop(state);
+                let fullname = service.fullname.clone();
+                oscquery::probe_in_background(ctx, fullname, instance, ip, service.port);
+            }
         }
     }
 }
@@ -247,18 +265,33 @@ fn device_name<'a>(
     .map(str::to_string)
 }
 
-/// NDI instances are named "MACHINE (Source name)".
-fn on_ndi(state: &mut State, ip: Option<Ipv4Addr>, service: &ResolvedService, instance: &str) {
-    let (machine, name) = parse_ndi_name(instance);
-    if !state.ndi.admits(&service.fullname) {
+/// The video protocol of a service type.
+fn video_protocol(service_type: &str) -> Option<NameSource> {
+    match service_type {
+        "_ndi._tcp" => Some(NameSource::Ndi),
+        "_omt._tcp" => Some(NameSource::Omt),
+        _ => None,
+    }
+}
+
+fn on_video(
+    state: &mut State,
+    protocol: &'static str,
+    ip: Option<Ipv4Addr>,
+    service: &ResolvedService,
+    instance: &str,
+) {
+    let (machine, name) = parse_video_name(instance);
+    if !state.video.admits(&service.fullname) {
         return;
     }
-    if !state.ndi.contains_key(&service.fullname) {
-        state.log("Info", format!("NDI source \"{name}\" on {machine}"));
+    if !state.video.contains_key(&service.fullname) {
+        state.log("Info", format!("{protocol} source \"{name}\" on {machine}"));
     }
-    state.ndi.insert(
+    state.video.insert(
         service.fullname.clone(),
-        NdiSource {
+        VideoSource {
+            protocol,
             name,
             machine,
             ip,
@@ -268,7 +301,8 @@ fn on_ndi(state: &mut State, ip: Option<Ipv4Addr>, service: &ResolvedService, in
     );
 }
 
-fn parse_ndi_name(instance: &str) -> (String, String) {
+/// NDI and OMT instances are named "MACHINE (Source name)".
+fn parse_video_name(instance: &str) -> (String, String) {
     match instance.split_once(" (") {
         Some((machine, rest)) => (
             machine.to_string(),
@@ -305,12 +339,12 @@ mod tests {
     }
 
     #[test]
-    fn splits_ndi_instance_names() {
-        let (machine, name) = parse_ndi_name("STUDIO-PC (Camera 1 (Wide))");
+    fn splits_video_instance_names() {
+        let (machine, name) = parse_video_name("STUDIO-PC (Camera 1 (Wide))");
         assert_eq!(
             (machine.as_str(), name.as_str()),
             ("STUDIO-PC", "Camera 1 (Wide)")
         );
-        assert_eq!(parse_ndi_name("Plain").1, "Plain");
+        assert_eq!(parse_video_name("Plain").1, "Plain");
     }
 }

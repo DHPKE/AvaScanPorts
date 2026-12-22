@@ -183,18 +183,10 @@ mod tests {
 
     #[test]
     fn a_silent_client_does_not_hold_up_the_others() {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|l| l.local_addr())
-            .unwrap()
-            .port();
+        let port = crate::tools::tests::free_port();
         let tools = Tools::default();
         tools
-            .start(ToolConfig {
-                kind: Kind::WebsocketServer,
-                port,
-                host: String::new(),
-                folder: String::new(),
-            })
+            .start(ToolConfig::new(Kind::WebsocketServer, port))
             .unwrap();
         let _silent = TcpStream::connect(("127.0.0.1", port)).unwrap();
         let (mut client, _) = tungstenite::connect(format!("ws://127.0.0.1:{port}/")).unwrap();

@@ -80,6 +80,15 @@ pub const ALL: &[VendorProtocol] = &[
     protocol("vendor-bose", "Bose ControlSpace", None, &[10055]),
     protocol("vendor-dlive", "Allen & Heath dLive", None, &[51325]),
     protocol("vendor-yamaha", "Yamaha RCP", None, &[49280]),
+    // Display and production computers.
+    protocol("vendor-watchout", "WATCHOUT", None, &[3039, 3040]),
+    protocol("vendor-qlab", "QLab", None, &[53000]),
+    protocol(
+        "vendor-streamdeck",
+        "Stream Deck Network Dock",
+        None,
+        &[5343],
+    ),
 ];
 
 /// The vendor protocol using UDP `port`.
