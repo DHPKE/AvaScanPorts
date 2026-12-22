@@ -22,7 +22,7 @@ pub const PORTS: &[(u16, &str)] = &[
     (1319, "AMX ICSP"),
     (1710, "Q-SYS QRC"),
     (1883, "MQTT"),
-    (1935, "RTMP"),
+    (crate::protocols::rtmp::PORT, "RTMP"),
     (2202, "Shure Control"),
     (3040, "WATCHOUT"),
     (3389, "RDP"),
@@ -34,6 +34,7 @@ pub const PORTS: &[(u16, &str)] = &[
     (8000, "HTTP"),
     (8080, "HTTP"),
     (8443, "HTTPS"),
+    (8554, "RTSP"),
     (9090, "HTTP"),
     (10055, "Bose ControlSpace"),
     (41794, "Crestron CIP"),
@@ -116,6 +117,13 @@ fn probe(ip: Ipv4Addr, port: u16, name: &str) -> Option<Answer> {
                 .write_all(request.as_bytes())
                 .ok()
                 .map(|_| http_answer(&read_some(&mut stream)))
+        }
+        "RTSP" => {
+            let request = "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nUser-Agent: AvaScan\r\n\r\n";
+            stream
+                .write_all(request.as_bytes())
+                .ok()
+                .map(|_| rtsp_answer(&read_some(&mut stream)))
         }
         "SSH" | "FTP" | "Telnet" => Some(Answer {
             detail: first_line(&read_some(&mut stream)),
@@ -213,16 +221,26 @@ fn first_line(text: &str) -> String {
         .collect()
 }
 
+/// The value of a header in an HTTP or RTSP response.
+fn header(head: &str, name: &str) -> Option<String> {
+    head.lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.trim().to_string())
+}
+
+/// The server software, when an RTSP server names it.
+fn rtsp_answer(response: &str) -> Answer {
+    Answer {
+        detail: limits::text(header(response, "Server").unwrap_or_default()),
+        page_name: None,
+    }
+}
+
 /// Summarises an HTTP response as "page title — server — status".
 fn http_answer(response: &str) -> Answer {
     let (head, body) = response.split_once("\r\n\r\n").unwrap_or((response, ""));
-    let server = head
-        .lines()
-        .find_map(|l| {
-            l.split_once(':')
-                .filter(|(k, _)| k.eq_ignore_ascii_case("server"))
-        })
-        .map(|(_, v)| v.trim().to_string());
+    let server = header(head, "Server");
     let title = html_title(body);
     let status = head
         .lines()

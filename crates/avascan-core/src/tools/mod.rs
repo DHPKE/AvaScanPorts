@@ -16,6 +16,7 @@ mod opcua;
 mod osc;
 mod pjlink;
 mod snmp_traps;
+mod stream;
 mod syslog;
 mod tcp;
 mod tftp;
@@ -24,6 +25,7 @@ mod websocket;
 
 pub use log::LogEntry;
 
+use base64::prelude::{Engine, BASE64_STANDARD};
 use log::Log;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -66,6 +68,7 @@ pub enum Kind {
     MqttClient,
     HttpClient,
     PjlinkClient,
+    StreamClient,
     ModbusServer,
     ModbusClient,
     OpcuaServer,
@@ -85,16 +88,17 @@ impl Kind {
 pub struct ToolConfig {
     pub kind: Kind,
     pub port: u16,
-    /// Remote host for clients (a WebSocket client may add a path: `host/path`).
+    /// Remote host for clients (a WebSocket client may add a path: `host/path`);
+    /// the full address for the stream client, which leaves `port` at 0.
     #[serde(default)]
     pub host: String,
     /// Folder served by the HTTP and TFTP servers.
     #[serde(default)]
     pub folder: String,
-    /// User name for the MQTT and HTTP clients.
+    /// User name for the MQTT, HTTP and stream clients.
     #[serde(default)]
     pub username: String,
-    /// Password for the MQTT, HTTP and PJLink clients; never sent back to the interface.
+    /// Password for the MQTT, HTTP, PJLink and stream clients; never sent back to the interface.
     #[serde(default, skip_serializing)]
     pub password: String,
 }
@@ -215,7 +219,10 @@ impl Tools {
                 let shared = ctx.shared.clone();
                 match open(&tool) {
                     Ok(runner) => {
-                        ctx.info(format!("Started on port {}", tool.port));
+                        ctx.info(match tool.port {
+                            0 => "Started".to_string(),
+                            port => format!("Started on port {port}"),
+                        });
                         let _ = opened.send(Ok(()));
                         runner(ctx);
                     }
@@ -353,6 +360,7 @@ fn open(config: &ToolConfig) -> io::Result<Runner> {
         Kind::HttpServer => http_server::server(config),
         Kind::HttpClient => http_client::client(config),
         Kind::PjlinkClient => pjlink::client(config),
+        Kind::StreamClient => stream::client(config),
         Kind::Iperf3Server => iperf::server(config),
         Kind::Iperf3Client => iperf::client(config),
         Kind::Osc => osc::endpoint(config),
@@ -375,6 +383,12 @@ fn describe_error(error: &io::Error, port: u16) -> String {
         }
         _ => error.to_string(),
     }
+}
+
+/// The value of an HTTP or RTSP `Authorization` header for basic authentication.
+fn basic_login(username: &str, password: &str) -> String {
+    let login = format!("{username}:{password}");
+    format!("Basic {}", BASE64_STANDARD.encode(login))
 }
 
 fn parse_hex(text: &str) -> Result<Vec<u8>, String> {

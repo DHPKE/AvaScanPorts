@@ -24,6 +24,7 @@ export const ICONS = {
   ndi: icon("M3 6h13v12H3zM16 10l5-3v10l-5-3"),
   omt: icon("M3 6h13v12H3zM16 10l5-3v10l-5-3M7 12h5"),
   projectors: icon("M3 8h18v8H3zM15 12a2 2 0 1 0 .01 0M6 12h3M6 16v3M18 16v3"),
+  "live-streams": icon("M4 5h16v14H4zM10 9l5 3-5 3z"),
   psn: icon("M12 21s6-6 6-11a6 6 0 0 0-12 0c0 5 6 11 6 11zM12 10h.01"),
   "ableton-link": icon("M9 15l6-6M8 11l-2 2a4 4 0 0 0 5 5l2-2M16 13l2-2a4 4 0 0 0-5-5l-2 2"),
   oscquery: icon("M4 6h6M4 12h10M4 18h6M14 6h6M18 12h2M14 18h6"),
@@ -75,6 +76,7 @@ export const SECTIONS = [
   {
     group: "Media & Timing",
     items: [
+      { id: "live-streams", title: "Live Streams" },
       { id: "streams", title: "AES67 / SAP" },
       { id: "ptp", title: "PTP Clocks", primary: "Clock ID" },
       { id: "universes", title: "DMX Universes" },
@@ -98,7 +100,7 @@ export const SECTIONS = [
       "tftp-server", "ntp-server", "osc", "syslog", "snmp-traps", "modbus-server", "opcua-server"],
     icon: "server",
   },
-  { group: "Clients", tools: ["tcp-client", "udp-client", "websocket-client", "http-client", "mqtt-client", "pjlink-client", "iperf3-client", "modbus-client", "opcua-client"], icon: "client" },
+  { group: "Clients", tools: ["tcp-client", "udp-client", "websocket-client", "http-client", "mqtt-client", "pjlink-client", "stream-client", "iperf3-client", "modbus-client", "opcua-client"], icon: "client" },
   {
     group: "Analysis",
     items: [
@@ -116,6 +118,7 @@ export const TILES = [
   { id: "dante", title: "Dante" },
   { id: "nmos", title: "NMOS" },
   { id: "streams", title: "AES67 Streams" },
+  { id: "live-streams", title: "Live Streams" },
   { id: "ptp", title: "PTP Masters", count: (t) => t.rows.filter((r) => cell(t, r, "State") !== "Slave").length },
   { id: "dhcp", title: "Waiting for DHCP", count: (t) => t.rows.filter((r) => r.highlight).length },
   { id: "services", title: "Open Services" },
@@ -146,7 +149,7 @@ export const ACTIONS_WIDTH = 270;
  * never on the rows, so columns stay put while data arrives and changes.
  */
 const COLUMN_WIDTHS = [
-  [/Description|Details|Message|TXT|Services|Open Ports|Capabilities|sysDescr|Content|Members|VLANs|Warning|Priorities|Tagged|Found Via|Seen Via|Known As|Extensions|Faults/, 220],
+  [/Description|Details|Message|TXT|Services|Open Ports|Capabilities|sysDescr|Content|Members|VLANs|Warning|Priorities|Tagged|Found Via|Seen Via|Known As|Extensions|Faults|^Stream$/, 220],
   [/Clock ID|Grandmaster|CID|Node ID|Session ID|Peer ID|Identifier/, 220],
   [/MAC|Chassis|sysObjectID|^Local$|^Remote$/, 170],
   [/IP Address|Address$|DHCP Server|Multicast|^Group$|^Sources?$|^State$|^Status$/, 130],

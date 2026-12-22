@@ -5,7 +5,7 @@ use crate::analyzer::Analyzer;
 use crate::diagnostics::{self, Watch};
 use crate::limits::{Capped, CappedSet};
 use crate::names::NameSource;
-use crate::protocols::{ptp::Version, vendor};
+use crate::protocols::{live, ptp::Version, vendor};
 use crate::records::*;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -17,6 +17,8 @@ const MAX_EVENTS: usize = 500;
 /// How long a device must have been silent at its old address before its MAC
 /// at a new address counts as a move rather than as a second address.
 const MOVE_QUIET: Duration = Duration::from_secs(10);
+/// How long a live stream may be silent before it counts as over.
+const STREAM_GONE: Duration = Duration::from_secs(60);
 
 /// Everything discovered so far, keyed for de-duplication.
 #[derive(Default)]
@@ -33,6 +35,9 @@ pub struct State {
     pub dante: BTreeMap<String, DanteDevice>,
     pub nmos: BTreeMap<String, NmosNode>,
     pub streams: BTreeMap<(Ipv4Addr, u16), Stream>,
+    pub live_streams: BTreeMap<live::Ends, LiveStream>,
+    /// The separate UDP flows that carry the media of some live streams.
+    pub live_media: BTreeMap<live::Ends, live::Ends>,
     pub ptp: BTreeMap<(Version, u8, String), PtpClock>,
     pub artnet: BTreeMap<(Ipv4Addr, u8), ArtNetNode>,
     pub sacn: BTreeMap<String, SacnSource>,
@@ -163,6 +168,8 @@ impl State {
         self.snmp.remove(&old);
         self.artnet.retain(|(ip, _), _| *ip != old);
         self.streams.retain(|(origin, _), _| *origin != old);
+        self.live_streams
+            .retain(|(server, client), _| *server.ip() != old && *client.ip() != old);
         self.trackers.retain(|(server, _), _| *server != old);
         self.projectors.remove(&old);
         self.link_peers.retain(|_, p| p.ip != old);
@@ -204,10 +211,15 @@ impl State {
             .chain(self.multicast.values_mut().map(|g| &mut g.meter))
             .chain(self.vlans.values_mut().map(|v| &mut v.meter))
             .chain(self.universes.values_mut().map(|u| &mut u.meter))
+            .chain(self.live_streams.values_mut().map(|s| &mut s.meter))
             .chain(std::iter::once(&mut self.watch.broadcast));
         for meter in meters {
             meter.tick(secs);
         }
+        self.live_streams
+            .retain(|_, stream| stream.last_seen.elapsed() < STREAM_GONE);
+        self.live_media
+            .retain(|_, ends| self.live_streams.contains_key(ends));
         let total = self
             .protocols
             .values()
@@ -353,6 +365,7 @@ impl Inventory {
             Table::new("dante", "Dante", s.dante.values(), now),
             Table::new("nmos", "NMOS", s.nmos.values(), now),
             Table::new("streams", "AES67 / SAP", s.streams.values(), now),
+            Table::new("live-streams", "Live Streams", s.live_streams.values(), now),
             Table::new("ptp", "PTP Clocks", s.ptp.values(), now),
             Table::new("artnet", "Art-Net", s.artnet.values(), now),
             Table::new("sacn", "sACN", s.sacn.values(), now),

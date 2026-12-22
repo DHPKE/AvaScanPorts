@@ -7,9 +7,10 @@ web server in place of the desktop window: you use it in a browser.
 What it does is the same as the desktop AvaScan: it finds audio, video,
 lighting, show control and timing devices (Dante, AES67/ST 2110, NMOS, PTP,
 Art-Net, sACN, PJLink, PosiStageNet, OSCQuery, Ableton Link, LLDP, SNMP, VLANs,
-multicast, ...), has test servers and clients (TCP, UDP, WebSocket, MQTT, HTTP,
-PJLink, iPerf3, TFTP, NTP, OSC, Syslog, SNMP traps, Modbus, OPC UA), a DHCP
-server and a packet analyzer.
+multicast, ...) and live streams (RTSP, RTMP, HLS, SRT, WebRTC), has test
+servers and clients (TCP, UDP, WebSocket, MQTT, HTTP, PJLink, stream check,
+iPerf3, TFTP, NTP, OSC, Syslog, SNMP traps, Modbus, OPC UA), a DHCP server and a
+packet analyzer.
 
 ## Opening devices
 
@@ -87,7 +88,7 @@ server and open `index.html`.
 
 ## Keeping up with AvaScan
 
-`crates/avascan-core` and `ui/` come from AvaScan (commit `34c0a7f`). To take
+`crates/avascan-core` and `ui/` come from AvaScan (commit `e46adc8`). To take
 newer AvaScan changes, copy those two folders over again and keep the two
 port-specific changes in `ui/`: the file `web.js` and the backend choice at
 the top of `app.js`.

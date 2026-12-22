@@ -65,7 +65,7 @@ pub fn parse(buf: &[u8]) -> Option<Packet> {
 }
 
 fn format_cid(b: &[u8]) -> String {
-    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    let hex: String = crate::util::hex(b);
     format!(
         "{}-{}-{}-{}-{}",
         &hex[..8],

@@ -4,11 +4,12 @@
 use crate::inventory::State;
 use crate::limits::{self, Capped, CappedSet};
 use crate::names::NameSource;
+use crate::protocols::frame::Ipv4;
 use crate::protocols::{
-    ableton_link, artnet, avdecc, clx, dhcp, lldp, psn, ptp, qsys, sacn, sap, vendor,
+    ableton_link, artnet, avdecc, clx, dhcp, live, lldp, psn, ptp, qsys, sacn, sap, vendor,
 };
 use crate::records::*;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Instant;
 
 /// Dispatches a UDP payload to the parser for its port.
@@ -327,6 +328,97 @@ pub fn clx_packet(state: &mut State, src: Ipv4Addr, payload: &[u8]) {
     state.host(src, "CLX");
 }
 
+/// Recognises live streams between two devices and measures them.
+pub fn live_stream(state: &mut State, ip: &Ipv4, len: usize) {
+    if ip.dst.is_multicast() || ip.dst.is_broadcast() {
+        return;
+    }
+    let ends = |src_port, dst_port| {
+        (
+            SocketAddrV4::new(ip.src, src_port),
+            SocketAddrV4::new(ip.dst, dst_port),
+        )
+    };
+    let ((src, dst), sighting) = if let Some(tcp) = ip.tcp() {
+        let (src, dst) = ends(tcp.src_port, tcp.dst_port);
+        ((src, dst), live::in_tcp(dst, tcp.payload))
+    } else if let Some(udp) = ip.udp() {
+        let (src, dst) = ends(udp.src_port, udp.dst_port);
+        ((src, dst), live::in_udp(dst, udp.payload))
+    } else {
+        return;
+    };
+    let any_port = |client: SocketAddrV4| SocketAddrV4::new(*client.ip(), 0);
+    if let Some(sighting) = sighting {
+        // When the packet does not tell, the side that spoke first is the client.
+        let from_server = sighting
+            .from_server
+            .unwrap_or_else(|| state.live_streams.contains_key(&(src, dst)));
+        let (server, client) = if from_server { (src, dst) } else { (dst, src) };
+        let client = match sighting.protocol {
+            "HLS" => any_port(client),
+            _ => client,
+        };
+        record_live_stream(state, (server, client), sighting);
+    }
+    for (server, client) in [(src, dst), (dst, src)] {
+        for ends in [(server, client), (server, any_port(client))] {
+            let ends = state.live_media.get(&ends).copied().unwrap_or(ends);
+            if let Some(stream) = state.live_streams.get_mut(&ends) {
+                stream.meter.add(len);
+                stream.last_seen = Instant::now();
+                return;
+            }
+        }
+    }
+}
+
+fn record_live_stream(state: &mut State, ends: live::Ends, sighting: live::Sighting) {
+    let known = state.live_streams.contains_key(&ends);
+    if !known && sighting.from_server == Some(true) || !state.live_streams.admits(&ends) {
+        return;
+    }
+    let (server, client) = ends;
+    if let Some((server_port, client_port)) = sighting.media_ports {
+        let media = (
+            SocketAddrV4::new(*server.ip(), server_port),
+            SocketAddrV4::new(*client.ip(), client_port),
+        );
+        if state.live_media.admits(&media) {
+            state.live_media.insert(media, ends);
+        }
+    }
+    if !known {
+        state.log(
+            "Info",
+            format!(
+                "{} stream between {server} and {}",
+                sighting.protocol,
+                client.ip()
+            ),
+        );
+    }
+    let stream = state
+        .live_streams
+        .entry(ends)
+        .or_insert_with(|| LiveStream {
+            protocol: sighting.protocol,
+            server,
+            client,
+            address: String::new(),
+            details: String::new(),
+            meter: Meter::default(),
+            last_seen: Instant::now(),
+        });
+    // Players go on to ask for variants of the address they started with.
+    if stream.address.is_empty() {
+        stream.address = limits::text(sighting.address.unwrap_or_default());
+    }
+    if let Some(details) = sighting.details {
+        stream.details = limits::text(details);
+    }
+}
+
 /// Tracks DHCP clients and which server, if any, answers them.
 pub fn dhcp_message(state: &mut State, msg: &dhcp::Message) {
     use dhcp::MessageType::*;
@@ -534,6 +626,39 @@ mod tests {
         let mut state = State::default();
         udp(&mut state, SRC, clx::PORT, &clx::tests::deck_packet());
         assert_eq!(state.clx_decks[&(SRC, 2)].deck.bpm, Some(128.0));
+    }
+
+    #[test]
+    fn measures_live_streams_with_media_on_other_ports() {
+        const SERVER: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 9);
+        let mut state = State::default();
+        let mut packet = |src, dst, protocol, ports: [u16; 2], content: &str| {
+            let mut payload = ports.map(u16::to_be_bytes).concat();
+            payload.resize(if protocol == 6 { 20 } else { 8 }, 0);
+            if protocol == 6 {
+                payload[12] = 0x50; // Header length.
+            }
+            payload.extend(content.as_bytes());
+            let ip = Ipv4 {
+                src,
+                dst,
+                protocol,
+                payload: &payload,
+            };
+            live_stream(&mut state, &ip, 1000);
+            let mut streams = state.live_streams.values();
+            streams.next().map(|s| (s.address.clone(), s.meter.packets))
+        };
+        // An answer alone, such as to a port scan, is no stream.
+        let answer = "RTSP/1.0 200 OK\r\n\r\n";
+        assert_eq!(packet(SERVER, SRC, 6, [554, 5000], answer), None);
+        let request = "DESCRIBE rtsp://10.0.0.9/cam RTSP/1.0\r\n\r\n";
+        packet(SRC, SERVER, 6, [5000, 554], request);
+        let transport = "RTSP/1.0 200 OK\r\nTransport: RTP/AVP;client_port=6000-6001;server_port=8000-8001\r\n\r\n";
+        packet(SERVER, SRC, 6, [554, 5000], transport);
+        packet(SERVER, SRC, 17, [8000, 7000], "somebody else's");
+        let stream = packet(SERVER, SRC, 17, [8000, 6000], "media");
+        assert_eq!(stream, Some(("rtsp://10.0.0.9/cam".to_string(), 3)));
     }
 
     #[test]

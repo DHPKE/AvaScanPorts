@@ -5,7 +5,8 @@ use super::checks::Sequence;
 use super::dissect::{Dissection, Layer};
 use crate::protocols::frame::{Ipv4, Udp};
 use crate::protocols::{
-    ableton_link, artnet, clx, dhcp, dns, lldp, media, osc, psn, ptp, sacn, sap, stp,
+    ableton_link, artnet, clx, dhcp, dns, live, lldp, media, osc, psn, ptp, rtmp, sacn, sap, srt,
+    stp, stun,
 };
 use crate::util::{be16, be32, hex_colon, join, le16};
 use std::net::Ipv4Addr;
@@ -374,6 +375,124 @@ pub fn open_sound_control(d: &mut Dissection, p: &[u8], start: usize) {
         n => format!(" and {} more", n - 1),
     };
     d.info(messages.into_iter().next().unwrap_or_default() + &more);
+    d.push(layer);
+}
+
+pub fn srt_packet(d: &mut Dissection, p: &[u8], start: usize) {
+    let Some(packet) = srt::parse(p) else {
+        return d.malformed("Malformed SRT packet");
+    };
+    let mut layer = Layer::new("SRT", start, p.len());
+    match packet {
+        srt::Packet::Handshake(handshake) => {
+            layer
+                .field("Packet", "Handshake")
+                .field("Step", handshake.step())
+                .field("Version", handshake.version)
+                .field("Encryption", handshake.cipher().unwrap_or("Not announced"))
+                .optional("Latency", handshake.latency.map(|ms| format!("{ms} ms")))
+                .optional("Stream ID", handshake.stream_id.as_ref());
+            d.info(format!("Handshake: {}", handshake.step()));
+            if let Some(reason) = handshake.rejection() {
+                d.problem(format!("SRT connection refused: {reason}"));
+            }
+        }
+        srt::Packet::Data(data) => {
+            layer = Layer::new("SRT", start, 16);
+            layer
+                .field("Packet", "Data")
+                .field("Sequence number", data.sequence)
+                .field("Encrypted", if data.encrypted { "Yes" } else { "No" })
+                .field(
+                    "Retransmitted",
+                    if data.retransmitted { "Yes" } else { "No" },
+                );
+            d.info(format!("MPEG transport stream, sequence {}", data.sequence));
+            if data.retransmitted {
+                d.problem("SRT packet sent again after a loss");
+            }
+        }
+        srt::Packet::Ack(next) => {
+            layer
+                .field("Packet", "Acknowledgement")
+                .field("Next sequence number", next);
+            d.info(format!("Everything before {next} has arrived"));
+        }
+        srt::Packet::LossReport => {
+            layer.field("Packet", "Loss report");
+            d.info("Loss report");
+            d.problem("SRT receiver misses packets");
+        }
+        other => {
+            let name = match other {
+                srt::Packet::KeepAlive => "Keep-alive",
+                srt::Packet::Shutdown => "Shutdown",
+                _ => "Acknowledgement received",
+            };
+            layer.field("Packet", name);
+            d.info(name);
+        }
+    }
+    d.push(layer);
+}
+
+pub fn stun_message(d: &mut Dissection, p: &[u8], start: usize) {
+    let Some(message) = stun::parse(p) else {
+        return;
+    };
+    let mut layer = Layer::new("STUN", start, p.len());
+    layer
+        .field("Message", message.name())
+        .field("ICE check", if message.ice { "Yes" } else { "No" })
+        .optional("User name", message.username.as_ref())
+        .optional("Address seen", message.mapped)
+        .optional("Software", message.software.as_ref())
+        .optional("Error", message.error);
+    d.info(match message.mapped {
+        Some(address) => format!("{}, your address is {address}", message.name()),
+        None => message.name().to_string(),
+    });
+    // 401 only starts the login, and 487 settles which side leads.
+    if let Some(code) = message.error.filter(|code| !matches!(code, 401 | 487)) {
+        d.problem(format!("STUN error {code}"));
+    }
+    d.push(layer);
+}
+
+pub fn rtsp_message(d: &mut Dissection, p: &[u8]) {
+    text(d, p);
+    // 401 only starts the login.
+    let failure = d.summary.info.strip_prefix("RTSP/1.0 ");
+    let failure = failure.filter(|s| s.starts_with(['4', '5']) && !s.starts_with("401"));
+    if let Some(status) = failure.map(str::to_string) {
+        d.problem(format!("RTSP error: {status}"));
+    }
+}
+
+pub fn rtmp_command(d: &mut Dissection, p: &[u8], start: usize) {
+    let Some(values) = rtmp::captured_command(p) else {
+        return;
+    };
+    let name = values
+        .first()
+        .and_then(rtmp::Value::text)
+        .unwrap_or_default();
+    let field = |i: usize, name| values.get(i)?.get(name)?.text();
+    let address = field(2, "tcUrl").map(live::public_url);
+    let status = field(3, "code");
+    let mut layer = Layer::new("RTMP", start, p.len());
+    layer
+        .field("Command", name)
+        .optional("Address", address.as_ref())
+        .optional("Status", status)
+        .optional("Description", field(3, "description"));
+    d.info(match address.as_deref().or(status) {
+        Some(detail) => format!("{name}: {detail}"),
+        None => name.to_string(),
+    });
+    if name == "_error" || field(3, "level") == Some("error") {
+        d.problem(format!("RTMP error: {}", status.unwrap_or("refused")));
+    }
     d.push(layer);
 }
 

@@ -1,7 +1,6 @@
 //! An HTTP client for testing the web APIs of devices.
 
 use super::{log, udp, Ctx, Message, Runner, ToolConfig};
-use base64::prelude::{Engine, BASE64_STANDARD};
 use std::io;
 use std::time::{Duration, Instant};
 use ureq::http::{Request, Response};
@@ -14,10 +13,8 @@ const MAX_BODY: u64 = 1 << 20;
 pub fn client(config: &ToolConfig) -> io::Result<Runner> {
     let peer = udp::resolve(&config.host, config.port)?;
     let base = format!("http://{}:{}", config.host, config.port);
-    let login = (!config.username.is_empty()).then(|| {
-        let login = format!("{}:{}", config.username, config.password);
-        format!("Basic {}", BASE64_STANDARD.encode(login))
-    });
+    let login = (!config.username.is_empty())
+        .then(|| super::basic_login(&config.username, &config.password));
     // Answers are shown as they are: errors and redirects included.
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))

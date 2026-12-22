@@ -115,10 +115,7 @@ fn denied(reason: &str) -> io::Error {
 
 /// Proves knowledge of the password without sending it.
 fn digest(seed: &str, password: &str) -> String {
-    Md5::digest(format!("{seed}{password}"))
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    crate::util::hex(&Md5::digest(format!("{seed}{password}")))
 }
 
 /// The value in `line` when it answers `command`: `%1POWR=1` answers `%1POWR ?`.

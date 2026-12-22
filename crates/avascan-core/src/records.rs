@@ -6,7 +6,7 @@ use crate::protocols::{clx, psn};
 use crate::util::{ago, bitrate, hex_colon, join, timeticks};
 use serde::Serialize;
 use std::collections::BTreeSet;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::{Duration, Instant};
 
 /// A record that can be shown as a row of a table.
@@ -221,6 +221,45 @@ impl Row for VideoSource {
             self.machine.clone(),
             opt(&self.ip),
             self.port.to_string(),
+            ago(now - self.last_seen),
+        ]
+    }
+}
+
+/// A stream between two devices, seen in captured traffic.
+#[derive(Debug, Clone)]
+pub struct LiveStream {
+    pub protocol: &'static str,
+    pub server: SocketAddrV4,
+    /// Port 0 stands for connections from any port.
+    pub client: SocketAddrV4,
+    pub address: String,
+    pub details: String,
+    pub meter: Meter,
+    pub last_seen: Instant,
+}
+
+impl Row for LiveStream {
+    const COLUMNS: &'static [&'static str] = &[
+        "Protocol",
+        "Server Address",
+        "Client Address",
+        "Stream",
+        "Details",
+        "Rate",
+        "Last Seen",
+    ];
+    fn cells(&self, now: Instant) -> Vec<String> {
+        vec![
+            self.protocol.to_string(),
+            self.server.to_string(),
+            match self.client.port() {
+                0 => self.client.ip().to_string(),
+                _ => self.client.to_string(),
+            },
+            self.address.clone(),
+            self.details.clone(),
+            bitrate(self.meter.bits_per_sec),
             ago(now - self.last_seen),
         ]
     }

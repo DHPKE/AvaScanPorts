@@ -7,7 +7,7 @@ import { initOpcua, opcuaPanel, wireOpcua, updateOpcua } from "./opcua.js";
 
 const MAX_LOG = 5000;
 
-/** Every tool: default port, extra setting, login fields, how it sends, and a short explanation. */
+/** Every tool: default port (none when the address has it), extra setting, login fields, how it sends, and a short explanation. */
 export const TOOLS = {
   "tcp-server": { title: "TCP Server", port: 5000, send: "peers", hint: "Accepts TCP connections and logs what each client sends." },
   "udp-server": { title: "UDP Server", port: 5001, send: "peers", hint: "Logs datagrams; replies go to every sender seen, or to the ip:port you enter." },
@@ -42,6 +42,10 @@ export const TOOLS = {
   "pjlink-client": {
     title: "PJLink Client", port: 4352, setting: "host", login: ["password"], send: "form",
     hint: "Controls projectors and displays that speak PJLink. Leave the password empty unless the projector asks for one.",
+  },
+  "stream-client": {
+    title: "Stream Check", setting: "address", login: ["username", "password"],
+    hint: "Plays a stream without showing it: logs its tracks, bit rate and lost packets until stopped. Takes rtsp://, rtmp:// and srt:// addresses, HLS playlists (.m3u8) and WebRTC over WHEP (…/whep; checks the connection, not the media).",
   },
   "iperf3-client": {
     title: "iPerf3 Client", port: 5201, setting: "host", send: "form",
@@ -93,9 +97,10 @@ function settings(kind) {
   return { port: TOOLS[kind].port, host: "", folder: "", username: "", ...saved };
 }
 
-/** Keeps the settings for next time, except the password. */
+/** Keeps the settings for next time, except the password, also when it is part of an address. */
 function saveSettings(kind, { password, ...values }) {
-  localStorage.setItem(`avascan.tool.${kind}`, JSON.stringify(values));
+  const host = values.host.replace(/(:\/\/[^/@:]*):[^/@]*@/, "$1@");
+  localStorage.setItem(`avascan.tool.${kind}`, JSON.stringify({ ...values, host }));
 }
 
 /** Builds the page of a tool; later updates only touch its status and log. */
@@ -105,6 +110,7 @@ export function renderTool(kind) {
   const s = settings(kind);
   const setting = {
     host: `<label>Host <input id="tool-host" class="text-field wide" placeholder="192.168.1.10" value="${escapeHtml(s.host)}" spellcheck="false"></label>`,
+    address: `<label>Address <input id="tool-host" class="text-field address" placeholder="rtsp://192.168.1.50/stream1" value="${escapeHtml(s.host)}" spellcheck="false"></label>`,
     folder: `<label>Folder <input id="tool-folder" class="text-field wide" placeholder="${tool.optional ? "Test page" : "Choose a folder"}" value="${escapeHtml(s.folder)}" spellcheck="false"></label>
       <button id="tool-choose" class="button">Choose…</button>`,
   }[tool.setting] ?? "";
@@ -120,7 +126,7 @@ export function renderTool(kind) {
   const form = FORMS[kind];
   env.view.innerHTML = `<div class="tool" data-kind="${kind}">
     <div class="tool-bar">
-      <label>Port <input id="tool-port" class="text-field narrow" type="number" min="1" max="65535" value="${s.port}"></label>
+      ${tool.port ? `<label>Port <input id="tool-port" class="text-field narrow" type="number" min="1" max="65535" value="${s.port}"></label>` : ""}
       ${setting}
       ${login}
       <button id="tool-toggle" class="button primary">Start</button>
@@ -160,7 +166,7 @@ export function updateTool(kind) {
   toggle.classList.toggle("destructive", !!status);
   page.querySelectorAll(".tool-bar input").forEach((input) => (input.disabled = !!status));
   page.querySelector("#tool-status").textContent = status
-    ? `Running on port ${status.port}${status.peers.length ? ` · ${status.peers.length} peer${status.peers.length > 1 ? "s" : ""}` : ""}`
+    ? `Running${status.port ? ` on port ${status.port}` : ""}${status.peers.length ? ` · ${status.peers.length} peer${status.peers.length > 1 ? "s" : ""}` : ""}`
     : "Stopped";
   const peers = page.querySelector("#tool-peers");
   if (peers) peers.innerHTML = (status?.peers ?? []).map((p) => `<option value="${env.escapeHtml(p)}">`).join("");
@@ -191,7 +197,7 @@ function logLine(entry, hex) {
 function wire(kind) {
   const $ = (id) => env.view.querySelector(`#${id}`);
   const values = () => ({
-    port: Number($("tool-port").value),
+    port: Number($("tool-port")?.value ?? 0),
     host: $("tool-host")?.value.trim() ?? "",
     folder: $("tool-folder")?.value.trim() ?? "",
     username: $("tool-username")?.value.trim() ?? "",

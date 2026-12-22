@@ -461,6 +461,7 @@ button, input, select { font: inherit; color: inherit; }
 .field-pair { display: flex; align-items: center; gap: 8px; }
 .text-field.wide { width: 100%; }
 .text-field.narrow { width: 80px; }
+.text-field.address { width: 420px; }
 .text-field:disabled { opacity: 0.5; }
 .text-field.app-choice { flex: none; width: 180px; }
 select.text-field option { background: var(--bg-elevated); }

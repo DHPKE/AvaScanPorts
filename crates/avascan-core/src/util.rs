@@ -12,6 +12,11 @@ pub fn hex_colon(bytes: &[u8]) -> String {
         .join(":")
 }
 
+/// Formats bytes as plain lowercase hex, such as a digest.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Reads `N` bytes at `offset`. Offsets come from packets, so nothing here may overflow.
 pub fn bytes<const N: usize>(buf: &[u8], offset: usize) -> Option<[u8; N]> {
     buf.get(offset..offset.checked_add(N)?)?.try_into().ok()
