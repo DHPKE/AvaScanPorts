@@ -52,7 +52,12 @@ pub fn run(ctx: Ctx) {
                 ctx.inventory
                     .analyzer
                     .offer(timestamp(header), header.len, packet.data);
-                dissect(&mut ctx.inventory.lock(), &ctx.iface, packet.data);
+                dissect(
+                    &mut ctx.inventory.lock(),
+                    &ctx.iface,
+                    header.len as usize,
+                    packet.data,
+                );
             }
             Err(pcap::Error::TimeoutExpired) => {}
             Err(e) => {
@@ -81,11 +86,13 @@ fn find_device(iface: &NetInterface) -> Option<pcap::Device> {
         .find(|d| d.addresses.iter().any(|a| a.addr == IpAddr::V4(iface.ipv4)))
 }
 
-/// Updates the inventory from one captured Ethernet frame.
-pub fn dissect(state: &mut State, iface: &NetInterface, data: &[u8]) {
+/// Updates the inventory from one captured Ethernet frame. Capture cuts long
+/// frames short, so traffic is measured by their `len` on the wire.
+pub fn dissect(state: &mut State, iface: &NetInterface, len: usize, data: &[u8]) {
     let Some(frame) = frame::parse(data) else {
         return;
     };
+    let frame = frame::Frame { len, ..frame };
     let protocol = frame::classify(&frame);
     state
         .protocols
@@ -169,6 +176,7 @@ pub fn dissect(state: &mut State, iface: &NetInterface, data: &[u8]) {
     if let Some(udp) = ip.udp() {
         ingest::udp(state, ip.src, udp.dst_port, udp.payload);
     }
+    ingest::live_stream(state, &ip, frame.len);
 }
 
 /// Records a sender on the local link. Routed traffic is skipped because it
@@ -267,7 +275,7 @@ mod tests {
         ]);
         f.extend_from_slice(&[0x26, 0x93, 0x26, 0x93, 0, 8, 0, 0]);
         let mut state = State::default();
-        dissect(&mut state, &iface, &f);
+        dissect(&mut state, &iface, f.len(), &f);
         assert_eq!(state.vlans[&20].meter.packets, 1);
         assert_eq!(
             state.multicast[&Ipv4Addr::new(239, 255, 255, 255)].protocol,

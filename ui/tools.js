@@ -7,7 +7,7 @@ import { initOpcua, opcuaPanel, wireOpcua, updateOpcua } from "./opcua.js";
 
 const MAX_LOG = 5000;
 
-/** Every tool: default port, extra setting, how it sends, and a short explanation. */
+/** Every tool: default port (none when the address has it), extra setting, login fields, how it sends, and a short explanation. */
 export const TOOLS = {
   "tcp-server": { title: "TCP Server", port: 5000, send: "peers", hint: "Accepts TCP connections and logs what each client sends." },
   "udp-server": { title: "UDP Server", port: 5001, send: "peers", hint: "Logs datagrams; replies go to every sender seen, or to the ip:port you enter." },
@@ -31,6 +31,22 @@ export const TOOLS = {
   "tcp-client": { title: "TCP Client", port: 23, setting: "host", send: "peers", hint: "Connects to a TCP port, such as a device's control port." },
   "udp-client": { title: "UDP Client", port: 7000, setting: "host", send: "peers", hint: "Sends datagrams to a host and logs its replies." },
   "websocket-client": { title: "WebSocket Client", port: 80, setting: "host", send: "peers", hint: "Connects to ws://host:port/path (enter host/path)." },
+  "http-client": {
+    title: "HTTP Client", port: 80, setting: "host", login: ["username", "password"], send: "form",
+    hint: "Sends requests to a device's web API and shows the answers, without following redirects. HTTP only, no HTTPS; the login is optional (basic authentication).",
+  },
+  "mqtt-client": {
+    title: "MQTT Client", port: 1883, setting: "host", login: ["username", "password"], send: "form",
+    hint: "Connects to an MQTT 3.1.1 broker; the login is optional. Subscribe to # to see every topic the broker lets you read.",
+  },
+  "pjlink-client": {
+    title: "PJLink Client", port: 4352, setting: "host", login: ["password"], send: "form",
+    hint: "Controls projectors and displays that speak PJLink. Leave the password empty unless the projector asks for one.",
+  },
+  "stream-client": {
+    title: "Stream Check", setting: "address", login: ["username", "password"],
+    hint: "Plays a stream without showing it: logs its tracks, bit rate and lost packets until stopped. Takes rtsp://, rtmp:// and srt:// addresses, HLS playlists (.m3u8) and WebRTC over WHEP (…/whep; checks the connection, not the media).",
+  },
   "iperf3-client": {
     title: "iPerf3 Client", port: 5201, setting: "host", send: "form",
     hint: "Tests throughput against any iperf3 server. Start connects to the server, Run Test runs one test; UDP tests show jitter and loss, at the chosen rate per stream.",
@@ -43,6 +59,11 @@ export const TOOLS = {
     title: "OPC UA Client", port: 4840, setting: "host", tree: true,
     hint: "Connects without security as an anonymous user; the host may also be a full opc.tcp:// address. Open objects in the tree and edit writable values in place (Enter writes, Esc cancels), or choose a variable below to read, write or subscribe to.",
   },
+};
+
+const LOGIN_FIELDS = {
+  username: (value) => `<label>User <input id="tool-username" class="text-field" value="${value}" spellcheck="false" autocomplete="off"></label>`,
+  password: () => `<label>Password <input id="tool-password" class="text-field" type="password" autocomplete="off"></label>`,
 };
 
 const ARROWS = { in: "←", out: "→", info: "•", error: "!" };
@@ -73,11 +94,13 @@ export const isRunning = (kind) => running.has(kind);
 
 function settings(kind) {
   const saved = JSON.parse(localStorage.getItem(`avascan.tool.${kind}`) ?? "{}");
-  return { port: TOOLS[kind].port, host: "", folder: "", ...saved };
+  return { port: TOOLS[kind].port, host: "", folder: "", username: "", ...saved };
 }
 
-function saveSettings(kind, values) {
-  localStorage.setItem(`avascan.tool.${kind}`, JSON.stringify(values));
+/** Keeps the settings for next time, except the password, also when it is part of an address. */
+function saveSettings(kind, { password, ...values }) {
+  const host = values.host.replace(/(:\/\/[^/@:]*):[^/@]*@/, "$1@");
+  localStorage.setItem(`avascan.tool.${kind}`, JSON.stringify({ ...values, host }));
 }
 
 /** Builds the page of a tool; later updates only touch its status and log. */
@@ -87,9 +110,11 @@ export function renderTool(kind) {
   const s = settings(kind);
   const setting = {
     host: `<label>Host <input id="tool-host" class="text-field wide" placeholder="192.168.1.10" value="${escapeHtml(s.host)}" spellcheck="false"></label>`,
+    address: `<label>Address <input id="tool-host" class="text-field address" placeholder="rtsp://192.168.1.50/stream1" value="${escapeHtml(s.host)}" spellcheck="false"></label>`,
     folder: `<label>Folder <input id="tool-folder" class="text-field wide" placeholder="${tool.optional ? "Test page" : "Choose a folder"}" value="${escapeHtml(s.folder)}" spellcheck="false"></label>
       <button id="tool-choose" class="button">Choose…</button>`,
   }[tool.setting] ?? "";
+  const login = (tool.login ?? []).map((field) => LOGIN_FIELDS[field](escapeHtml(s.username))).join("");
   const send = {
     peers: `<input id="send-target" class="text-field" list="tool-peers" placeholder="All peers" spellcheck="false"><datalist id="tool-peers"></datalist>`,
     topic: `<input id="send-address" class="text-field" placeholder="Topic" spellcheck="false">`,
@@ -101,8 +126,9 @@ export function renderTool(kind) {
   const form = FORMS[kind];
   env.view.innerHTML = `<div class="tool" data-kind="${kind}">
     <div class="tool-bar">
-      <label>Port <input id="tool-port" class="text-field narrow" type="number" min="1" max="65535" value="${s.port}"></label>
+      ${tool.port ? `<label>Port <input id="tool-port" class="text-field narrow" type="number" min="1" max="65535" value="${s.port}"></label>` : ""}
       ${setting}
+      ${login}
       <button id="tool-toggle" class="button primary">Start</button>
       <span id="tool-status" class="footnote"></span>
     </div>
@@ -140,7 +166,7 @@ export function updateTool(kind) {
   toggle.classList.toggle("destructive", !!status);
   page.querySelectorAll(".tool-bar input").forEach((input) => (input.disabled = !!status));
   page.querySelector("#tool-status").textContent = status
-    ? `Running on port ${status.port}${status.peers.length ? ` · ${status.peers.length} peer${status.peers.length > 1 ? "s" : ""}` : ""}`
+    ? `Running${status.port ? ` on port ${status.port}` : ""}${status.peers.length ? ` · ${status.peers.length} peer${status.peers.length > 1 ? "s" : ""}` : ""}`
     : "Stopped";
   const peers = page.querySelector("#tool-peers");
   if (peers) peers.innerHTML = (status?.peers ?? []).map((p) => `<option value="${env.escapeHtml(p)}">`).join("");
@@ -171,9 +197,11 @@ function logLine(entry, hex) {
 function wire(kind) {
   const $ = (id) => env.view.querySelector(`#${id}`);
   const values = () => ({
-    port: Number($("tool-port").value),
+    port: Number($("tool-port")?.value ?? 0),
     host: $("tool-host")?.value.trim() ?? "",
     folder: $("tool-folder")?.value.trim() ?? "",
+    username: $("tool-username")?.value.trim() ?? "",
+    password: $("tool-password")?.value ?? "",
   });
 
   $("tool-toggle").addEventListener("click", async () => {

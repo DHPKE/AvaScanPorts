@@ -75,8 +75,89 @@ const MODBUS = {
   },
 };
 
+const text = (id, label, placeholder) =>
+  `<label>${label} <input id="${id}" class="text-field wide" placeholder="${placeholder}" spellcheck="false"></label>`;
+
+// The field "send-address" travels as the address of the message.
+const MQTT = {
+  button: "Send",
+  html: () => `
+    ${select("mq-action", "Action", [["subscribe", "Subscribe"], ["unsubscribe", "Unsubscribe"], ["publish", "Publish"], ["retain", "Publish and retain"]])}
+    ${text("send-address", "Topic", "stage/# or stage/mic1")}
+    ${text("mq-payload", "Message", "Text or JSON")}`,
+  update($) {
+    $("mq-payload").closest("label").hidden = $("mq-action").value.endsWith("subscribe");
+  },
+  command($) {
+    const action = $("mq-action").value;
+    return action.endsWith("subscribe") ? action : `${action} ${$("mq-payload").value}`;
+  },
+};
+
+const HTTP = {
+  button: "Send",
+  html: () => `
+    ${select("ht-method", "Method", ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"].map((m) => [m, m]))}
+    ${text("send-address", "Path", "/api/status")}
+    ${text("ht-body", "Body", "Text or JSON")}`,
+  update($) {
+    $("ht-body").closest("label").hidden = !hasBody($);
+  },
+  command($) {
+    return hasBody($) ? `${$("ht-method").value} ${$("ht-body").value}` : $("ht-method").value;
+  },
+};
+const hasBody = ($) => ["POST", "PUT", "PATCH", "DELETE"].includes($("ht-method").value);
+
+const CUSTOM = "custom";
+const PJLINK_COMMANDS = [
+  ["%1POWR ?", "Power: ask"],
+  ["%1POWR 1", "Power: on"],
+  ["%1POWR 0", "Power: standby"],
+  ["%1AVMT ?", "Mute: ask"],
+  ["%1AVMT 31", "Mute picture and sound"],
+  ["%1AVMT 30", "Unmute picture and sound"],
+  ["%1INPT ?", "Input: ask"],
+  ["%1INST ?", "Input: list"],
+  ["%1INPT 11", "Input: RGB 1"],
+  ["%1INPT 21", "Input: Video 1"],
+  ["%1INPT 31", "Input: Digital 1"],
+  ["%1INPT 32", "Input: Digital 2"],
+  ["%1INPT 51", "Input: Network 1"],
+  ["%1LAMP ?", "Lamp hours"],
+  ["%1ERST ?", "Faults"],
+  ["%1NAME ?", "Name"],
+  ["%1INF1 ?", "Manufacturer"],
+  ["%1INF2 ?", "Model"],
+  ["%1CLSS ?", "PJLink class"],
+  ["%2IRES ?", "Input resolution (class 2)"],
+  ["%2FILT ?", "Filter hours (class 2)"],
+  ["%2SVER ?", "Firmware (class 2)"],
+  [CUSTOM, "Custom…"],
+];
+
+const PJLINK = {
+  button: "Send",
+  html: () => `
+    ${select("pj-command", "Command", PJLINK_COMMANDS)}
+    ${text("pj-custom", "Custom", "%2FREZ 1")}`,
+  update($) {
+    $("pj-custom").closest("label").hidden = $("pj-command").value !== CUSTOM;
+  },
+  command($) {
+    const command = $("pj-command").value;
+    return command === CUSTOM ? $("pj-custom").value.trim() : command;
+  },
+};
+
 /** Forms by tool kind. */
-export const FORMS = { "iperf3-client": IPERF3, "modbus-client": MODBUS };
+export const FORMS = {
+  "iperf3-client": IPERF3,
+  "modbus-client": MODBUS,
+  "mqtt-client": MQTT,
+  "http-client": HTTP,
+  "pjlink-client": PJLINK,
+};
 
 /** Fills a form with the values it had last time and keeps it in step with its choices. */
 export function wireForm(kind, form, $) {

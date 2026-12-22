@@ -2,10 +2,11 @@
 
 use crate::names::Names;
 use crate::protocols::ptp::{GrandmasterInfo, Version};
+use crate::protocols::{clx, psn};
 use crate::util::{ago, bitrate, hex_colon, join, timeticks};
 use serde::Serialize;
 use std::collections::BTreeSet;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::{Duration, Instant};
 
 /// A record that can be shown as a row of a table.
@@ -199,9 +200,11 @@ impl Row for Service {
     }
 }
 
-/// An NDI source announced over mDNS.
+/// A video source announced over mDNS.
 #[derive(Debug, Clone)]
-pub struct NdiSource {
+pub struct VideoSource {
+    /// `NDI` or `OMT`.
+    pub protocol: &'static str,
     pub name: String,
     pub machine: String,
     pub ip: Option<Ipv4Addr>,
@@ -209,7 +212,7 @@ pub struct NdiSource {
     pub last_seen: Instant,
 }
 
-impl Row for NdiSource {
+impl Row for VideoSource {
     const COLUMNS: &'static [&'static str] =
         &["Source", "Machine", "IP Address", "Port", "Last Seen"];
     fn cells(&self, now: Instant) -> Vec<String> {
@@ -218,6 +221,45 @@ impl Row for NdiSource {
             self.machine.clone(),
             opt(&self.ip),
             self.port.to_string(),
+            ago(now - self.last_seen),
+        ]
+    }
+}
+
+/// A stream between two devices, seen in captured traffic.
+#[derive(Debug, Clone)]
+pub struct LiveStream {
+    pub protocol: &'static str,
+    pub server: SocketAddrV4,
+    /// Port 0 stands for connections from any port.
+    pub client: SocketAddrV4,
+    pub address: String,
+    pub details: String,
+    pub meter: Meter,
+    pub last_seen: Instant,
+}
+
+impl Row for LiveStream {
+    const COLUMNS: &'static [&'static str] = &[
+        "Protocol",
+        "Server Address",
+        "Client Address",
+        "Stream",
+        "Details",
+        "Rate",
+        "Last Seen",
+    ];
+    fn cells(&self, now: Instant) -> Vec<String> {
+        vec![
+            self.protocol.to_string(),
+            self.server.to_string(),
+            match self.client.port() {
+                0 => self.client.ip().to_string(),
+                _ => self.client.to_string(),
+            },
+            self.address.clone(),
+            self.details.clone(),
+            bitrate(self.meter.bits_per_sec),
             ago(now - self.last_seen),
         ]
     }
@@ -569,6 +611,207 @@ impl Row for Universe {
             opt(&self.source),
             self.meter.packets.to_string(),
             bitrate(self.meter.bits_per_sec),
+        ]
+    }
+}
+
+/// Something a PosiStageNet server tracks.
+#[derive(Debug, Clone)]
+pub struct Tracker {
+    pub system: String,
+    pub server: Ipv4Addr,
+    pub id: u16,
+    pub name: String,
+    pub position: Option<psn::Position>,
+    pub last_seen: Instant,
+}
+
+impl Row for Tracker {
+    const COLUMNS: &'static [&'static str] = &[
+        "Tracker",
+        "Number",
+        "IP Address",
+        "System",
+        "Position",
+        "Last Seen",
+    ];
+    fn cells(&self, now: Instant) -> Vec<String> {
+        vec![
+            self.name.clone(),
+            self.id.to_string(),
+            self.server.to_string(),
+            self.system.clone(),
+            self.position.map(psn::describe).unwrap_or_default(),
+            ago(now - self.last_seen),
+        ]
+    }
+}
+
+/// A projector or display answering PJLink.
+#[derive(Debug, Clone, Default)]
+pub struct Projector {
+    pub name: String,
+    pub manufacturer: String,
+    pub model: String,
+    pub power: String,
+    pub input: String,
+    pub lamps: String,
+    pub faults: String,
+    pub class: String,
+    pub firmware: String,
+    pub status: &'static str,
+    pub asked: Option<Instant>,
+}
+
+impl Row for (&Ipv4Addr, &Projector) {
+    const COLUMNS: &'static [&'static str] = &[
+        "Name",
+        "IP Address",
+        "Manufacturer",
+        "Model",
+        "Power",
+        "Input",
+        "Lamp Hours",
+        "Faults",
+        "Status",
+        "PJLink Class",
+        "Firmware",
+        "Last Asked",
+    ];
+    fn cells(&self, now: Instant) -> Vec<String> {
+        let (ip, p) = self;
+        vec![
+            p.name.clone(),
+            ip.to_string(),
+            p.manufacturer.clone(),
+            p.model.clone(),
+            p.power.clone(),
+            p.input.clone(),
+            p.lamps.clone(),
+            p.faults.clone(),
+            p.status.to_string(),
+            p.class.clone(),
+            p.firmware.clone(),
+            p.asked.map(|t| ago(now - t)).unwrap_or_default(),
+        ]
+    }
+}
+
+/// An application taking part in an Ableton Link session.
+#[derive(Debug, Clone)]
+pub struct LinkPeer {
+    pub id: String,
+    pub ip: Ipv4Addr,
+    pub session: String,
+    pub tempo: Option<f64>,
+    pub playing: Option<bool>,
+    pub last_seen: Instant,
+}
+
+impl Row for LinkPeer {
+    const COLUMNS: &'static [&'static str] = &[
+        "IP Address",
+        "Peer ID",
+        "Session ID",
+        "Tempo",
+        "Transport",
+        "Last Seen",
+    ];
+    fn cells(&self, now: Instant) -> Vec<String> {
+        let transport = self.playing.map(|p| if p { "Playing" } else { "Stopped" });
+        vec![
+            self.ip.to_string(),
+            self.id.clone(),
+            self.session.clone(),
+            tempo(self.tempo),
+            transport.unwrap_or_default().to_string(),
+            ago(now - self.last_seen),
+        ]
+    }
+}
+
+fn tempo(bpm: Option<f64>) -> String {
+    bpm.map(|bpm| format!("{bpm:.2} BPM")).unwrap_or_default()
+}
+
+/// A DJ deck whose state is sent over CLX.
+#[derive(Debug, Clone)]
+pub struct ClxDeck {
+    pub sender: Ipv4Addr,
+    pub deck: clx::Deck,
+    pub last_seen: Instant,
+}
+
+impl Row for ClxDeck {
+    const COLUMNS: &'static [&'static str] = &[
+        "Deck",
+        "IP Address",
+        "Title",
+        "Artist",
+        "Tempo",
+        "Position",
+        "Length",
+        "Last Seen",
+    ];
+    fn cells(&self, now: Instant) -> Vec<String> {
+        let d = &self.deck;
+        vec![
+            d.number.to_string(),
+            self.sender.to_string(),
+            opt(&d.title),
+            opt(&d.artist),
+            tempo(d.bpm),
+            d.position.map(minutes).unwrap_or_default(),
+            d.length.map(minutes).unwrap_or_default(),
+            ago(now - self.last_seen),
+        ]
+    }
+}
+
+/// Formats seconds as `3:07`.
+fn minutes(secs: f64) -> String {
+    let secs = secs.max(0.0) as u64;
+    format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+/// An OSCQuery server and where it takes OSC messages.
+#[derive(Debug, Clone)]
+pub struct OscQueryServer {
+    pub name: String,
+    pub ip: Ipv4Addr,
+    pub port: u16,
+    pub osc_port: u16,
+    pub transport: String,
+    pub extensions: String,
+    /// How many OSC addresses it offers.
+    pub methods: Option<usize>,
+    pub status: &'static str,
+    pub last_seen: Instant,
+}
+
+impl Row for OscQueryServer {
+    const COLUMNS: &'static [&'static str] = &[
+        "Name",
+        "IP Address",
+        "Port",
+        "OSC Port",
+        "Transport",
+        "OSC Methods",
+        "Extensions",
+        "Status",
+        "Last Seen",
+    ];
+    fn cells(&self, now: Instant) -> Vec<String> {
+        vec![
+            self.name.clone(),
+            self.ip.to_string(),
+            self.port.to_string(),
+            self.osc_port.to_string(),
+            self.transport.clone(),
+            opt(&self.methods),
+            self.extensions.clone(),
+            self.status.to_string(),
+            ago(now - self.last_seen),
         ]
     }
 }

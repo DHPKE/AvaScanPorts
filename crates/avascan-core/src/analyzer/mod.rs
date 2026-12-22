@@ -264,7 +264,7 @@ impl Analyzer {
             row: row(&packet, start),
             layers: dissect::dissect(&packet.data).layers,
             payload: packet.payload,
-            bytes: packet.data.iter().map(|b| format!("{b:02x}")).collect(),
+            bytes: crate::util::hex(&packet.data),
         })
     }
 }

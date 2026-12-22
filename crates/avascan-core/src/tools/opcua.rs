@@ -719,16 +719,11 @@ mod tests {
 
     #[test]
     fn client_talks_to_server() {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|l| l.local_addr())
-            .unwrap()
-            .port();
+        let port = crate::tools::tests::free_port();
         let tools = Tools::default();
         let config = |kind| ToolConfig {
-            kind,
-            port,
             host: "127.0.0.1".into(),
-            folder: String::new(),
+            ..ToolConfig::new(kind, port)
         };
         // Started from async code, the way Tauri runs the start command.
         let caller = Runtime::new().unwrap();

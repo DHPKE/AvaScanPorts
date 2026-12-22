@@ -16,12 +16,7 @@ const RTP_HEADER: usize = 12;
 
 /// Inspects a UDP payload for RTP and MPEG-TS signatures.
 pub fn inspect(payload: &[u8]) -> PayloadHint {
-    let is_ts = |p: &[u8]| {
-        !p.is_empty()
-            && p.len() % TS_PACKET == 0
-            && p.iter().step_by(TS_PACKET).all(|&b| b == TS_SYNC)
-    };
-    if is_ts(payload) {
+    if is_transport_stream(payload) {
         return PayloadHint {
             rtp_type: None,
             mpeg_ts: true,
@@ -30,8 +25,13 @@ pub fn inspect(payload: &[u8]) -> PayloadHint {
     let rtp = payload.len() >= RTP_HEADER && payload[0] >> 6 == 2;
     PayloadHint {
         rtp_type: rtp.then(|| payload[1] & 0x7f),
-        mpeg_ts: rtp && is_ts(&payload[RTP_HEADER..]),
+        mpeg_ts: rtp && is_transport_stream(&payload[RTP_HEADER..]),
     }
+}
+
+/// Whether `p` consists of whole MPEG transport stream packets.
+pub fn is_transport_stream(p: &[u8]) -> bool {
+    !p.is_empty() && p.len() % TS_PACKET == 0 && p.iter().step_by(TS_PACKET).all(|&b| b == TS_SYNC)
 }
 
 /// Names the essence of an SDP-described stream from its RTP encoding name.

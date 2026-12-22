@@ -8,6 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+base64 = "0.22"
 serde.workspace = true
 serde_json.workspace = true
 log.workspace = true
@@ -17,8 +18,15 @@ netstat2 = "0.11"
 dns-lookup = "4"
 oui-data = "0.2"
 pcap = "2.5"
+hmac = "0.13"
+md-5 = "0.11"
+percent-encoding = "2"
+rand = "0.10"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+sha1 = "0.11"
 socket2 = { version = "0.6", features = ["all"] }
-ureq = { version = "3", default-features = false, features = ["json"] }
+ureq = { version = "3", default-features = false, features = ["json", "rustls-no-provider", "rustls-webpki-roots"] }
+url = "2"
 tiny_http = "0.12"
 tungstenite = "0.30"
 async-opcua = { version = "0.20", features = ["server", "client"] }

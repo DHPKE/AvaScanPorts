@@ -5,7 +5,8 @@
 //! notices a stop request or a message to send within a few milliseconds.
 
 mod files;
-mod http;
+mod http_client;
+mod http_server;
 mod iperf;
 mod log;
 mod modbus;
@@ -13,7 +14,9 @@ mod mqtt;
 mod ntp;
 mod opcua;
 mod osc;
+mod pjlink;
 mod snmp_traps;
+mod stream;
 mod syslog;
 mod tcp;
 mod tftp;
@@ -22,6 +25,7 @@ mod websocket;
 
 pub use log::LogEntry;
 
+use base64::prelude::{Engine, BASE64_STANDARD};
 use log::Log;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -61,6 +65,10 @@ pub enum Kind {
     TcpClient,
     UdpClient,
     WebsocketClient,
+    MqttClient,
+    HttpClient,
+    PjlinkClient,
+    StreamClient,
     ModbusServer,
     ModbusClient,
     OpcuaServer,
@@ -80,12 +88,33 @@ impl Kind {
 pub struct ToolConfig {
     pub kind: Kind,
     pub port: u16,
-    /// Remote host for clients (a WebSocket client may add a path: `host/path`).
+    /// Remote host for clients (a WebSocket client may add a path: `host/path`);
+    /// the full address for the stream client, which leaves `port` at 0.
     #[serde(default)]
     pub host: String,
     /// Folder served by the HTTP and TFTP servers.
     #[serde(default)]
     pub folder: String,
+    /// User name for the MQTT, HTTP and stream clients.
+    #[serde(default)]
+    pub username: String,
+    /// Password for the MQTT, HTTP, PJLink and stream clients; never sent back to the interface.
+    #[serde(default, skip_serializing)]
+    pub password: String,
+}
+
+#[cfg(test)]
+impl ToolConfig {
+    fn new(kind: Kind, port: u16) -> Self {
+        Self {
+            kind,
+            port,
+            host: String::new(),
+            folder: String::new(),
+            username: String::new(),
+            password: String::new(),
+        }
+    }
 }
 
 /// Something the user wants to send.
@@ -95,7 +124,7 @@ pub struct Outgoing {
     /// Peer to send to; empty sends to every connected peer. For OSC, `host:port`.
     #[serde(default)]
     pub target: String,
-    /// MQTT topic or OSC address.
+    /// MQTT topic, OSC address or HTTP path.
     #[serde(default)]
     pub address: String,
     pub data: String,
@@ -190,7 +219,10 @@ impl Tools {
                 let shared = ctx.shared.clone();
                 match open(&tool) {
                     Ok(runner) => {
-                        ctx.info(format!("Started on port {}", tool.port));
+                        ctx.info(match tool.port {
+                            0 => "Started".to_string(),
+                            port => format!("Started on port {port}"),
+                        });
                         let _ = opened.send(Ok(()));
                         runner(ctx);
                     }
@@ -324,7 +356,11 @@ fn open(config: &ToolConfig) -> io::Result<Runner> {
         Kind::WebsocketServer => websocket::server(config),
         Kind::WebsocketClient => websocket::client(config),
         Kind::MqttBroker => mqtt::broker(config),
-        Kind::HttpServer => http::server(config),
+        Kind::MqttClient => mqtt::client(config),
+        Kind::HttpServer => http_server::server(config),
+        Kind::HttpClient => http_client::client(config),
+        Kind::PjlinkClient => pjlink::client(config),
+        Kind::StreamClient => stream::client(config),
         Kind::Iperf3Server => iperf::server(config),
         Kind::Iperf3Client => iperf::client(config),
         Kind::Osc => osc::endpoint(config),
@@ -347,6 +383,12 @@ fn describe_error(error: &io::Error, port: u16) -> String {
         }
         _ => error.to_string(),
     }
+}
+
+/// The value of an HTTP or RTSP `Authorization` header for basic authentication.
+fn basic_login(username: &str, password: &str) -> String {
+    let login = format!("{username}:{password}");
+    format!("Basic {}", BASE64_STANDARD.encode(login))
 }
 
 fn parse_hex(text: &str) -> Result<Vec<u8>, String> {
@@ -459,6 +501,31 @@ impl Ctx {
 mod tests {
     use super::*;
 
+    pub fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .unwrap()
+            .port()
+    }
+
+    pub fn send_to(tools: &Tools, kind: Kind, address: &str, data: &str) {
+        let outgoing = Outgoing {
+            target: String::new(),
+            address: address.into(),
+            data: data.into(),
+            hex: false,
+        };
+        tools.send(kind, outgoing).unwrap();
+    }
+
+    /// What `kind` logged in one direction.
+    pub fn texts(tools: &Tools, kind: Kind, direction: &str) -> Vec<String> {
+        let log = tools.log_since(0).into_iter();
+        log.filter(|e| e.tool == kind && e.direction == direction)
+            .map(|e| e.text)
+            .collect()
+    }
+
     #[test]
     fn parses_hex_in_common_notations() {
         assert_eq!(parse_hex("0x01 ff:10-0a").unwrap(), [1, 0xff, 0x10, 0x0a]);
@@ -469,18 +536,8 @@ mod tests {
     fn tcp_server_echoes_into_the_log() {
         use std::io::Write;
         let tools = Tools::default();
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|l| l.local_addr())
-            .unwrap()
-            .port();
-        tools
-            .start(ToolConfig {
-                kind: Kind::TcpServer,
-                port,
-                host: String::new(),
-                folder: String::new(),
-            })
-            .unwrap();
+        let port = free_port();
+        tools.start(ToolConfig::new(Kind::TcpServer, port)).unwrap();
         let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         client.write_all(b"hello\r\n").unwrap();
         std::thread::sleep(Duration::from_millis(200));

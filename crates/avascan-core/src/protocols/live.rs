@@ -1,0 +1,227 @@
+//! Recognises live streams (RTSP, RTMP, HLS, SRT, WebRTC) in captured
+//! traffic, from the packets that set them up.
+
+use super::{rtmp, sdp, srt, stun};
+use std::net::SocketAddrV4;
+
+/// The server's and the client's end of a stream. HLS clients count without
+/// their port, which changes with every connection.
+pub type Ends = (SocketAddrV4, SocketAddrV4);
+
+/// What one packet reveals about the stream it sets up.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sighting {
+    pub protocol: &'static str,
+    /// Sent by the server, rather than to it. `None` when the packet does not
+    /// tell. Only what a client sends reveals a new stream.
+    pub from_server: Option<bool>,
+    /// Where the stream is, without logins, keys and other parameters.
+    pub address: Option<String>,
+    pub details: Option<String>,
+    /// UDP ports of server and client for the media, when it has its own flow.
+    pub media_ports: Option<(u16, u16)>,
+}
+
+/// Looks at a TCP segment sent to `dst`.
+pub fn in_tcp(dst: SocketAddrV4, segment: &[u8]) -> Option<Sighting> {
+    rtsp(segment)
+        .or_else(|| hls(dst, segment))
+        .or_else(|| rtmp(segment))
+}
+
+/// Looks at a UDP datagram sent to `dst`.
+pub fn in_udp(dst: SocketAddrV4, datagram: &[u8]) -> Option<Sighting> {
+    if let Some(message) = stun::parse(datagram) {
+        return (message.ice && message.is_request()).then(|| Sighting {
+            protocol: "WebRTC",
+            ..Default::default()
+        });
+    }
+    let srt::Packet::Handshake(handshake) = srt::parse(datagram)? else {
+        return None;
+    };
+    // Callers knock on closed ports too; the second step shows that somebody is in.
+    if handshake.kind != srt::CONCLUSION && handshake.rejection().is_none() {
+        return None;
+    }
+    let address = (!handshake.answer).then(|| match &handshake.stream_id {
+        Some(id) => format!("srt://{dst}?streamid={}", srt::public_stream_id(id)),
+        None => format!("srt://{dst}"),
+    });
+    let details = [
+        handshake.latency.map(|ms| format!("{ms} ms latency")),
+        handshake.cipher().map(str::to_string),
+        handshake.rejection().map(str::to_string),
+    ];
+    let details = crate::util::join(details.into_iter().flatten());
+    Some(Sighting {
+        protocol: "SRT",
+        from_server: Some(handshake.answer),
+        address,
+        details: (!details.is_empty()).then_some(details),
+        media_ports: None,
+    })
+}
+
+fn rtsp(segment: &[u8]) -> Option<Sighting> {
+    let text = readable(segment)?;
+    let first = text.lines().next()?;
+    let from_server = first.starts_with("RTSP/1.0 ");
+    let mut address = None;
+    if !from_server {
+        let (method, rest) = first.split_once(' ')?;
+        let (url, _) = rest.split_once(" RTSP/1.0")?;
+        // A question about the server as a whole.
+        if url == "*" {
+            return None;
+        }
+        // Other requests address single tracks.
+        address = matches!(method, "DESCRIBE" | "ANNOUNCE" | "OPTIONS").then(|| public_url(url));
+    }
+    let transport = header(&text, "Transport").filter(|_| from_server);
+    let port = |name| {
+        let (_, value) = transport?.split_once(name)?;
+        value.split(['-', ';']).next()?.parse().ok()
+    };
+    let tracks = sdp::tracks(&text);
+    Some(Sighting {
+        protocol: "RTSP",
+        from_server: Some(from_server),
+        address,
+        details: (!tracks.is_empty()).then(|| sdp::describe(&tracks)),
+        media_ports: port("server_port=").zip(port("client_port=")),
+    })
+}
+
+fn hls(dst: SocketAddrV4, segment: &[u8]) -> Option<Sighting> {
+    if !segment.starts_with(b"GET ") {
+        return None;
+    }
+    let text = readable(segment)?;
+    let path = text.split(' ').nth(1)?.split('?').next()?;
+    if !path.ends_with(".m3u8") {
+        return None;
+    }
+    let host = header(&text, "Host").map_or_else(|| dst.to_string(), str::to_string);
+    Some(Sighting {
+        protocol: "HLS",
+        from_server: Some(false),
+        address: Some(format!("http://{host}{path}")),
+        ..Default::default()
+    })
+}
+
+fn rtmp(segment: &[u8]) -> Option<Sighting> {
+    let command = rtmp::captured_command(segment)?;
+    let name = command.first()?.text()?;
+    let address = command
+        .get(2)
+        .and_then(|properties| properties.get("tcUrl"))
+        .and_then(rtmp::Value::text)
+        .map(public_url);
+    // The stream name is left out: for a publisher it is the secret key.
+    let details = match name {
+        "publish" => Some("Publishing"),
+        "play" => Some("Playing"),
+        _ => None,
+    };
+    Some(Sighting {
+        protocol: "RTMP",
+        from_server: Some(matches!(name, "onStatus" | "_error")),
+        address,
+        details: details.map(str::to_string),
+        media_ports: None,
+    })
+}
+
+/// A URL without user name, password and parameters.
+pub fn public_url(url: &str) -> String {
+    let url = url.split(['?', '#']).next().unwrap_or_default();
+    match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let (authority, path) = match rest.find('/') {
+                Some(slash) => rest.split_at(slash),
+                None => (rest, ""),
+            };
+            let host = authority.rsplit('@').next().unwrap_or_default();
+            format!("{scheme}://{host}{path}")
+        }
+        None => url.to_string(),
+    }
+}
+
+/// The segment as text, if it starts like a request or an answer.
+fn readable(segment: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
+    segment
+        .first()?
+        .is_ascii_uppercase()
+        .then(|| String::from_utf8_lossy(segment))
+}
+
+fn header<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    text.lines().skip(1).find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.eq_ignore_ascii_case(name).then(|| value.trim())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    const DST: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 5), 8888);
+
+    fn tcp(segment: &str) -> Option<Sighting> {
+        in_tcp(DST, segment.as_bytes())
+    }
+
+    #[test]
+    fn reads_rtsp() {
+        let request =
+            tcp("DESCRIBE rtsp://me:pw@10.0.0.5/cam1?token=1 RTSP/1.0\r\nCSeq: 2\r\n\r\n");
+        let request = request.unwrap();
+        assert_eq!(request.address.as_deref(), Some("rtsp://10.0.0.5/cam1"));
+        assert_eq!(request.from_server, Some(false));
+        let answer = tcp("RTSP/1.0 200 OK\r\nTransport: RTP/AVP;unicast;client_port=5000-5001;server_port=8000-8001\r\n\r\n");
+        assert_eq!(answer.unwrap().media_ports, Some((8000, 5000)));
+        assert_eq!(tcp("OPTIONS * RTSP/1.0\r\n\r\n"), None);
+        let answer =
+            tcp("RTSP/1.0 200 OK\r\n\r\nv=0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H265/90000\r\n");
+        assert_eq!(answer.unwrap().details.as_deref(), Some("H265 video"));
+    }
+
+    #[test]
+    fn reads_hls() {
+        let request = tcp("GET /cam1/index.m3u8?key=1 HTTP/1.1\r\nHost: media.local\r\n\r\n");
+        assert_eq!(
+            request.unwrap().address.as_deref(),
+            Some("http://media.local/cam1/index.m3u8")
+        );
+        assert_eq!(tcp("GET /index.html HTTP/1.1\r\n\r\n"), None);
+    }
+
+    #[test]
+    fn reads_srt_and_webrtc() {
+        let check = stun::connectivity_check([1; 12], "a:b", "c");
+        assert_eq!(in_udp(DST, &check).unwrap().protocol, "WebRTC");
+        let caller = srt::Caller {
+            socket: 1,
+            sequence: 1,
+            latency: 120,
+            stream_id: "read:cam1:me:pw".into(),
+        };
+        assert_eq!(in_udp(DST, &caller.induction()), None);
+        let welcome = srt::Handshake {
+            extension: 0x4a17,
+            ..Default::default()
+        };
+        let call = in_udp(DST, &caller.conclusion(&welcome).unwrap()).unwrap();
+        assert_eq!((call.protocol, call.from_server), ("SRT", Some(false)));
+        assert_eq!(
+            call.address.as_deref(),
+            Some("srt://10.0.0.5:8888?streamid=read:cam1")
+        );
+        assert_eq!(in_udp(DST, &[0; 40]), None);
+    }
+}

@@ -20,10 +20,12 @@ pub enum NameSource {
     Dante,
     Nmos,
     Qsys,
+    PjLink,
     Upnp,
     Bonjour,
     ArtNet,
     Ndi,
+    Omt,
     Sacn,
     WebPage,
 }
@@ -41,10 +43,12 @@ impl NameSource {
             Self::Dante => "Dante",
             Self::Nmos => "NMOS",
             Self::Qsys => "Q-SYS",
+            Self::PjLink => "PJLink",
             Self::Upnp => "UPnP",
             Self::Bonjour => "Bonjour",
             Self::ArtNet => "Art-Net",
             Self::Ndi => "NDI",
+            Self::Omt => "OMT",
             Self::Sacn => "sACN",
             Self::WebPage => "Web page",
         }
@@ -55,7 +59,7 @@ impl NameSource {
     fn is_shared(self) -> bool {
         matches!(
             self,
-            Self::Bonjour | Self::ArtNet | Self::Ndi | Self::Sacn | Self::WebPage
+            Self::Bonjour | Self::ArtNet | Self::Ndi | Self::Omt | Self::Sacn | Self::WebPage
         )
     }
 }

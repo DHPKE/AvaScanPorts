@@ -22,6 +22,13 @@ export const ICONS = {
   events: icon("M5 4h14v16H5zM9 8h6M9 12h6M9 16h3"),
   services: icon("M4 5h16v5H4zM4 14h16v5H4zM8 7.5h.01M8 16.5h.01M12 7.5h5M12 16.5h5"),
   ndi: icon("M3 6h13v12H3zM16 10l5-3v10l-5-3"),
+  omt: icon("M3 6h13v12H3zM16 10l5-3v10l-5-3M7 12h5"),
+  projectors: icon("M3 8h18v8H3zM15 12a2 2 0 1 0 .01 0M6 12h3M6 16v3M18 16v3"),
+  "live-streams": icon("M4 5h16v14H4zM10 9l5 3-5 3z"),
+  psn: icon("M12 21s6-6 6-11a6 6 0 0 0-12 0c0 5 6 11 6 11zM12 10h.01"),
+  "ableton-link": icon("M9 15l6-6M8 11l-2 2a4 4 0 0 0 5 5l2-2M16 13l2-2a4 4 0 0 0-5-5l-2 2"),
+  oscquery: icon("M4 6h6M4 12h10M4 18h6M14 6h6M18 12h2M14 18h6"),
+  clx: icon("M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"),
   vendors: icon("M4 8l8-4 8 4-8 4zM4 12l8 4 8-4M4 16l8 4 8-4"),
   dhcp: icon("M12 3v4M12 17v4M3 12h4M17 12h4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"),
   link: icon("M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"),
@@ -51,6 +58,17 @@ export const SECTIONS = [
       { id: "artnet", title: "Art-Net" },
       { id: "sacn", title: "sACN" },
       { id: "ndi", title: "NDI" },
+      { id: "omt", title: "OMT" },
+      { id: "projectors", title: "Projectors (PJLink)" },
+    ],
+  },
+  {
+    group: "Show Control",
+    items: [
+      { id: "psn", title: "PosiStageNet" },
+      { id: "oscquery", title: "OSCQuery" },
+      { id: "ableton-link", title: "Ableton Link" },
+      { id: "clx", title: "CLX Decks" },
     ],
   },
   // One item per vendor protocol table the engine sends (ids "vendor-…").
@@ -58,6 +76,7 @@ export const SECTIONS = [
   {
     group: "Media & Timing",
     items: [
+      { id: "live-streams", title: "Live Streams" },
       { id: "streams", title: "AES67 / SAP" },
       { id: "ptp", title: "PTP Clocks", primary: "Clock ID" },
       { id: "universes", title: "DMX Universes" },
@@ -81,7 +100,7 @@ export const SECTIONS = [
       "tftp-server", "ntp-server", "osc", "syslog", "snmp-traps", "modbus-server", "opcua-server"],
     icon: "server",
   },
-  { group: "Clients", tools: ["tcp-client", "udp-client", "websocket-client", "iperf3-client", "modbus-client", "opcua-client"], icon: "client" },
+  { group: "Clients", tools: ["tcp-client", "udp-client", "websocket-client", "http-client", "mqtt-client", "pjlink-client", "stream-client", "iperf3-client", "modbus-client", "opcua-client"], icon: "client" },
   {
     group: "Analysis",
     items: [
@@ -99,12 +118,14 @@ export const TILES = [
   { id: "dante", title: "Dante" },
   { id: "nmos", title: "NMOS" },
   { id: "streams", title: "AES67 Streams" },
+  { id: "live-streams", title: "Live Streams" },
   { id: "ptp", title: "PTP Masters", count: (t) => t.rows.filter((r) => cell(t, r, "State") !== "Slave").length },
   { id: "dhcp", title: "Waiting for DHCP", count: (t) => t.rows.filter((r) => r.highlight).length },
   { id: "services", title: "Open Services" },
   { id: "ndi", title: "NDI Sources" },
   { id: "artnet", title: "Art-Net Nodes" },
   { id: "sacn", title: "sACN Sources" },
+  { id: "projectors", title: "Projectors" },
   { id: "lldp", title: "LLDP Neighbors" },
   { id: "vlans", title: "VLANs" },
   { id: "multicast", title: "Multicast Groups" },
@@ -128,12 +149,12 @@ export const ACTIONS_WIDTH = 270;
  * never on the rows, so columns stay put while data arrives and changes.
  */
 const COLUMN_WIDTHS = [
-  [/Description|Details|Message|TXT|Services|Open Ports|Capabilities|sysDescr|Content|Members|VLANs|Warning|Priorities|Tagged|Found Via|Seen Via|Known As/, 220],
-  [/Clock ID|Grandmaster|CID|Node ID|Identifier/, 220],
+  [/Description|Details|Message|TXT|Services|Open Ports|Capabilities|sysDescr|Content|Members|VLANs|Warning|Priorities|Tagged|Found Via|Seen Via|Known As|Extensions|Faults|^Stream$/, 220],
+  [/Clock ID|Grandmaster|CID|Node ID|Session ID|Peer ID|Identifier/, 220],
   [/MAC|Chassis|sysObjectID|^Local$|^Remote$/, 170],
   [/IP Address|Address$|DHCP Server|Multicast|^Group$|^Sources?$|^State$|^Status$/, 130],
   [/^(PID|VLAN|Universe|Domain|Steps|Channels|Share|Level|ESTA|API|Version)$/, 70],
-  [/^(Port|Priority( \d)?|Native VLAN|QinQ Inner|Packets|Packets\/s|Bytes|Rate|Avg Size|Devices|Senders|Receivers|Stations|Universes|Severity|Class|Protocol|Role|Uptime|Since|Last Seen|Time|Packet Time|Accuracy)$/, 90],
+  [/^(Port|OSC Port|Deck|Number|Length|Transport|OSC Methods|PJLink Class|Last Asked|Priority( \d)?|Native VLAN|QinQ Inner|Packets|Packets\/s|Bytes|Rate|Avg Size|Devices|Senders|Receivers|Stations|Universes|Severity|Class|Protocol|Role|Uptime|Since|Last Seen|Time|Packet Time|Accuracy)$/, 90],
 ];
 const DEFAULT_COLUMN_WIDTH = 140;
 

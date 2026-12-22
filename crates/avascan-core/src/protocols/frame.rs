@@ -2,6 +2,8 @@
 //! and protocol classification for traffic statistics.
 
 use super::vendor::{self, VendorProtocol};
+use super::{ableton_link, clx, osc, psn, rtmp, srt, stun};
+use crate::pjlink;
 use crate::util::{be16, ipv4};
 use std::net::Ipv4Addr;
 
@@ -47,6 +49,14 @@ pub struct Ipv4<'a> {
 /// A UDP datagram.
 #[derive(Debug, Clone)]
 pub struct Udp<'a> {
+    pub src_port: u16,
+    pub dst_port: u16,
+    pub payload: &'a [u8],
+}
+
+/// A TCP segment.
+#[derive(Debug, Clone)]
+pub struct Tcp<'a> {
     pub src_port: u16,
     pub dst_port: u16,
     pub payload: &'a [u8],
@@ -106,6 +116,17 @@ impl<'a> Ipv4<'a> {
             src_port: be16(self.payload, 0)?,
             dst_port: be16(self.payload, 2)?,
             payload: self.payload.get(8..)?,
+        })
+    }
+
+    /// The TCP segment carried by this packet, if any.
+    pub fn tcp(&self) -> Option<Tcp<'a>> {
+        (self.protocol == 6).then_some(())?;
+        let header_len = usize::from(self.payload.get(12)? >> 4) * 4;
+        Some(Tcp {
+            src_port: be16(self.payload, 0)?,
+            dst_port: be16(self.payload, 2)?,
+            payload: self.payload.get(header_len..)?,
         })
     }
 
@@ -189,6 +210,9 @@ fn classify_ipv4(ip: &Ipv4) -> &'static str {
             Some(udp) => udp_service(udp.dst_port)
                 .or(udp_service(udp.src_port))
                 .or_else(|| ip.vendor_endpoint().map(|(vendor, _)| vendor.name))
+                .or_else(|| is_psn(ip, &udp).then_some("PosiStageNet"))
+                .or_else(|| streaming(udp.payload))
+                .or_else(|| osc::decode(udp.payload).map(|_| "OSC"))
                 .or_else(|| is_rtp(ip, &udp).then_some("RTP (AES67/ST 2110)"))
                 .unwrap_or("UDP"),
             None => "UDP",
@@ -219,6 +243,9 @@ pub fn udp_service(port: u16) -> Option<&'static str> {
         137 | 138 => "NetBIOS",
         3702 => "WS-Discovery",
         514 => "Syslog",
+        ableton_link::PORT => "Ableton Link",
+        clx::PORT => "CLX",
+        pjlink::PORT => "PJLink",
         _ => return None,
     })
 }
@@ -263,12 +290,36 @@ fn tcp_service(port: u16) -> Option<&'static str> {
         443 => "HTTPS",
         22 => "SSH",
         23 => "Telnet",
-        554 => "RTSP",
+        554 | 8554 => "RTSP",
         445 => "SMB",
         3389 => "RDP",
-        1935 => "RTMP",
+        1883 => "MQTT",
+        rtmp::PORT => "RTMP",
+        pjlink::PORT => "PJLink",
         _ => return None,
     })
+}
+
+/// The PosiStageNet port is also a common ephemeral port, so the content must fit too.
+fn is_psn(ip: &Ipv4, udp: &Udp) -> bool {
+    ip.dst.is_multicast() && udp.dst_port == psn::PORT && psn::parse(udp.payload).is_some()
+}
+
+/// SRT and the protocols that set up WebRTC, which use any port.
+fn streaming(payload: &[u8]) -> Option<&'static str> {
+    if stun::parse(payload).is_some() {
+        Some("STUN (WebRTC)")
+    } else if is_dtls(payload) {
+        Some("DTLS (WebRTC)")
+    } else {
+        srt::parse(payload).map(|_| "SRT")
+    }
+}
+
+/// A DTLS 1.0 or 1.2 record.
+fn is_dtls(payload: &[u8]) -> bool {
+    matches!(payload, [20..=23, 0xfe, 0xff | 0xfd, ..])
+        && be16(payload, 11).is_some_and(|len| payload.len() >= 13 + usize::from(len))
 }
 
 /// Heuristic: multicast UDP with an RTP version 2 header.
@@ -330,6 +381,29 @@ mod tests {
     fn classifies_untagged_sacn() {
         let raw = udp_frame(None, [239, 255, 0, 1], 5568);
         assert_eq!(classify(&parse(&raw).unwrap()), "sACN");
+    }
+
+    #[test]
+    fn recognises_protocols_without_a_port_of_their_own() {
+        let packet = |dst: [u8; 4], port: u16, content: &[u8]| {
+            let mut payload = [port.to_be_bytes(), port.to_be_bytes(), [0; 2], [0; 2]].concat();
+            payload.extend(content);
+            classify_ipv4(&Ipv4 {
+                src: Ipv4Addr::new(10, 0, 0, 2),
+                dst: dst.into(),
+                protocol: 17,
+                payload: &payload,
+            })
+        };
+        let osc = osc::encode("/go", "1");
+        assert_eq!(packet([10, 0, 0, 3], 53000, &osc), "OSC");
+        assert_eq!(packet([10, 0, 0, 3], 53000, b"/not osc"), "UDP");
+        let tracking = psn::tests::data_packet();
+        assert_eq!(
+            packet([236, 10, 10, 10], psn::PORT, &tracking),
+            "PosiStageNet"
+        );
+        assert_eq!(packet([10, 0, 0, 3], psn::PORT, &[0; 20]), "UDP");
     }
 
     #[test]
