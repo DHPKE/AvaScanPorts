@@ -57,6 +57,7 @@ const STREAM_PROTOCOLS = "RTSP RTMP HLS SRT WebRTC WHEP";
 export const KEYWORDS = {
   "live-streams": STREAM_PROTOCOLS,
   "tool-stream-client": STREAM_PROTOCOLS,
+  "tool-ntp-client": "time clock",
 };
 
 /** What an empty page says when its data needs more than a scan. */
@@ -130,7 +131,7 @@ export const SECTIONS = [
       "tftp-server", "ntp-server", "osc", "syslog", "snmp-traps", "modbus-server", "opcua-server"],
     icon: "server",
   },
-  { group: "Clients", tools: ["tcp-client", "udp-client", "websocket-client", "http-client", "mqtt-client", "pjlink-client", "stream-client", "iperf3-client", "modbus-client", "opcua-client"], icon: "client" },
+  { group: "Clients", tools: ["tcp-client", "udp-client", "websocket-client", "http-client", "mqtt-client", "pjlink-client", "stream-client", "ntp-client", "iperf3-client", "modbus-client", "opcua-client"], icon: "client" },
   {
     group: "Analysis",
     counts: { table: "protocols", noun: "protocol" },

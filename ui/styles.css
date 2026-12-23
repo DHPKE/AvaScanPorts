@@ -620,6 +620,10 @@ select.action-button option { background: var(--bg-elevated); color: var(--label
 
 .node-tree { flex: 3 1 0; min-height: 160px; overflow: auto; border-radius: var(--radius); background: var(--bg-elevated); }
 .node-tree ~ .log { flex: 2 1 0; }
+.server-table { flex: 2 1 0; min-height: 120px; overflow: auto; border-radius: var(--radius); background: var(--bg-elevated); }
+.server-table .table th { background: var(--bg-elevated); border-bottom: 1px solid var(--separator); }
+.server-table .unsure td:last-child { color: var(--orange); }
+.server-empty { margin: 12px; }
 .node-rows .node-row:focus-visible { outline-offset: -2px; }
 .node-rows .node-row[aria-selected="true"] { background: var(--fill); }
 .node-row {

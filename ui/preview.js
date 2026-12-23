@@ -213,6 +213,9 @@ const TOOL_LOG = [
   ["modbus-client", "in", "192.168.10.60:502", "Holding registers 0–5: 230 231 229 50 0 1", ""],
   ["modbus-client", "out", "192.168.10.60:502", "FC5 Write coils 4 = 1 (unit 1)", ""],
   ["modbus-client", "in", "192.168.10.60:502", "Written", ""],
+  ["ntp-client", "info", "", "Searching for servers on en0 — 192.168.10.5/24", ""],
+  ["ntp-client", "info", "192.168.10.20", "NTP server found", ""],
+  ["ntp-client", "in", "192.168.10.20", "Clock +1.284 ms from this computer's, round trip 0.412 ms, stratum 1, reference GPS", ""],
   ["stream-client", "info", "rtsp://192.168.10.60/stream1", "Media is arriving", ""],
   ["stream-client", "in", "rtsp://192.168.10.60/stream1", "Carries H264 video, AAC/48000/2 audio", ""],
   ["stream-client", "in", "rtsp://192.168.10.60/stream1", "8.12 Mb/s, 4310 packets, none lost", ""],
@@ -221,8 +224,21 @@ const TOOL_LOG = [
 const running = new Map([
   ["mqtt-broker", { kind: "mqtt-broker", port: 1883, host: "", folder: "", peers: ["192.168.10.40:51522"] }],
   ["modbus-client", { kind: "modbus-client", port: 502, host: "192.168.10.60", folder: "", peers: ["192.168.10.60:502"] }],
+  ["ntp-client", { kind: "ntp-client", port: 123, host: "pool.ntp.org", folder: "", peers: ["192.168.10.1:123", "192.168.10.20:123", "203.0.113.7:123"] }],
   ["opcua-client", { kind: "opcua-client", port: 4840, host: "192.168.10.70", folder: "", peers: [] }],
 ]);
+
+/** The servers an NTP client found: a grandmaster, a switch, one on the internet and one gone quiet. */
+const ntpServers = () =>
+  [
+    ["192.168.10.1", "", "unsynchronized", -3412.6, 0.88, 5, "127.127.1.0"],
+    ["192.168.10.20", "", "ok", 1.284, 0.412, 1, "GPS"],
+    ["192.168.10.31", "", "silent"],
+    ["203.0.113.7", "pool.ntp.org", "ok", 2.071, 14.92, 2, "198.51.100.4"],
+  ].map(([address, name, status, offset, roundTrip, stratum, reference]) => ({
+    ...{ address, name, status, offset, roundTrip, stratum, reference },
+    time: offset === undefined ? null : Date.now() + offset,
+  }));
 
 // The address space an OPC UA client browses.
 const variable = (name, value, dataType, writable = true) => ({ id: `ns=2;s=${name}`, name, class: "Variable", value, dataType, writable });
@@ -348,7 +364,7 @@ export async function invoke(command, args) {
       running.set(args.config.kind, { ...args.config, peers: [] });
       return null;
     case "tool_request":
-      return opcuaRequest(args.request);
+      return args.kind === "ntp-client" ? ntpServers() : opcuaRequest(args.request);
     case "tool_stop":
       running.delete(args.kind);
       return null;

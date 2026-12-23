@@ -1,14 +1,10 @@
 //! A simple NTP server answering from this computer's clock, for devices on
 //! an isolated network that need the time.
 
-use super::{udp, Runner, ToolConfig};
+use super::{mode, now, MESSAGE, MODE_CLIENT, MODE_SERVER};
+use crate::tools::{udp, Runner, ToolConfig};
 use std::io;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Seconds from the NTP epoch (1900) to the Unix epoch (1970).
-const NTP_TO_UNIX: u64 = 2_208_988_800;
-const MODE_CLIENT: u8 = 3;
-const MODE_SERVER: u8 = 4;
 /// Not a reference clock itself: this computer's clock, usually NTP-synchronised.
 const STRATUM: u8 = 3;
 
@@ -34,13 +30,13 @@ pub fn server(config: &ToolConfig) -> io::Result<Runner> {
 }
 
 /// The reply to a client request, or nothing for other packets.
-fn answer(request: &[u8], received: u64) -> Option<[u8; 48]> {
+fn answer(request: &[u8], received: u64) -> Option<[u8; MESSAGE]> {
     let first = *request.first()?;
-    if request.len() < 48 || first & 0x07 != MODE_CLIENT {
+    if request.len() < MESSAGE || mode(first) != MODE_CLIENT {
         return None;
     }
     let version = (first >> 3) & 0x07;
-    let mut reply = [0u8; 48];
+    let mut reply = [0u8; MESSAGE];
     reply[0] = (version << 3) | MODE_SERVER;
     reply[1] = STRATUM;
     reply[2] = request[2]; // Poll interval.
@@ -53,23 +49,13 @@ fn answer(request: &[u8], received: u64) -> Option<[u8; 48]> {
     Some(reply)
 }
 
-/// The current time as a 64-bit NTP timestamp.
-fn now() -> u64 {
-    let since_unix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or(Duration::ZERO);
-    let seconds = since_unix.as_secs() + NTP_TO_UNIX;
-    let fraction = (u64::from(since_unix.subsec_nanos()) << 32) / 1_000_000_000;
-    (seconds << 32) | fraction
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn answers_client_requests_only() {
-        let mut request = [0u8; 48];
+        let mut request = [0u8; MESSAGE];
         request[0] = (4 << 3) | MODE_CLIENT;
         request[40..48].copy_from_slice(&[9; 8]);
         let reply = answer(&request, now()).unwrap();
