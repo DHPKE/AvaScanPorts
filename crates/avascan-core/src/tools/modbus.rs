@@ -232,9 +232,11 @@ impl Command {
                 } else {
                     (
                         Area::HoldingRegisters,
-                        data.chunks_exact(2)
+                        data.as_chunks()
+                            .0
+                            .iter()
                             .take(count)
-                            .map(|b| u16::from_be_bytes([b[0], b[1]]))
+                            .map(|&pair| u16::from_be_bytes(pair))
                             .collect(),
                     )
                 };
@@ -330,8 +332,10 @@ impl Command {
                 let values = if area.is_bits() {
                     unpack_bits(data, usize::from(*count))
                 } else {
-                    data.chunks_exact(2)
-                        .map(|b| u16::from_be_bytes([b[0], b[1]]))
+                    data.as_chunks()
+                        .0
+                        .iter()
+                        .map(|&pair| u16::from_be_bytes(pair))
                         .collect()
                 };
                 Ok(listing(*area, *address, &values))

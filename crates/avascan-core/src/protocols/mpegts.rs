@@ -52,7 +52,8 @@ pub fn is_transport_stream(p: &[u8]) -> bool {
 /// The tracks in words, such as `H264 video, AAC audio`, when `packets` hold a
 /// program map. Senders repeat it several times a second.
 pub fn tracks(packets: &[u8]) -> Option<String> {
-    packets.chunks_exact(PACKET).find_map(program_map)
+    let (packets, _) = packets.as_chunks::<PACKET>();
+    packets.iter().find_map(|packet| program_map(packet))
 }
 
 /// Reads a program map that fits one packet, as nearly all do.
@@ -151,8 +152,9 @@ pub struct Continuity {
 impl Continuity {
     /// How many packets are missing before and between `packets`.
     pub fn missing(&mut self, packets: &[u8]) -> usize {
+        let (packets, _) = packets.as_chunks::<PACKET>();
         packets
-            .chunks_exact(PACKET)
+            .iter()
             .map(|packet| usize::from(self.missing_before(packet)))
             .sum()
     }
@@ -346,7 +348,7 @@ pub mod tests {
             assert!(is_transport_stream(&packets), "{size}");
             assert_eq!(tracks(&packets).as_deref(), Some("H264 video"));
             assert_eq!(continuity.missing(&packets), 0);
-            let video = packets.chunks_exact(PACKET).skip(2);
+            let video = packets.as_chunks::<PACKET>().0.iter().skip(2);
             let content: Vec<u8> = video.flat_map(|p| content(p).unwrap()).copied().collect();
             assert!(content.starts_with(&[0, 0, 1, 0xe0]));
             assert!(content.ends_with(&nal) && content.len() == 14 + 6 + 4 + size);

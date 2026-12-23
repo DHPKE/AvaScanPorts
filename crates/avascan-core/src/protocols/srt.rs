@@ -160,7 +160,7 @@ fn control(p: &[u8]) -> Option<Packet> {
 
 /// Reads single sequence numbers, and pairs whose first has the top bit set.
 fn losses(list: &[u8]) -> Vec<(u32, u32)> {
-    let mut numbers = list.chunks_exact(4).filter_map(|n| be32(n, 0));
+    let mut numbers = list.as_chunks().0.iter().map(|&n| u32::from_be_bytes(n));
     std::iter::from_fn(|| {
         let first = numbers.next()?;
         let last = if first > SEQUENCE_MASK {

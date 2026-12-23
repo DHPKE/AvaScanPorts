@@ -50,8 +50,10 @@ pub fn parse(buf: &[u8]) -> Option<Packet> {
         (VECTOR_ROOT_EXTENDED, VECTOR_EXTENDED_DISCOVERY) => {
             let universes = buf
                 .get(120..)?
-                .chunks_exact(2)
-                .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                .as_chunks()
+                .0
+                .iter()
+                .map(|&pair| u16::from_be_bytes(pair))
                 .collect();
             Kind::Discovery { universes }
         }

@@ -41,10 +41,12 @@ pub fn computer_name(buf: &[u8], id: u16) -> Option<String> {
     let names = buf.get(HEADER + ANSWER..)?;
     let (&count, names) = names.split_first()?;
     names
-        .chunks_exact(ENTRY)
+        .as_chunks::<ENTRY>()
+        .0
+        .iter()
         .take(usize::from(count))
         .find(|entry| {
-            entry[15] == WORKSTATION && be16(entry, 16).is_some_and(|f| f & GROUP_NAME == 0)
+            entry[15] == WORKSTATION && be16(*entry, 16).is_some_and(|f| f & GROUP_NAME == 0)
         })
         .map(|entry| c_string(entry, 0, 15))
 }
