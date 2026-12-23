@@ -1,6 +1,8 @@
 //! Works out what a media stream carries, from its SDP description when one
 //! was announced, otherwise from the packets themselves.
 
+use super::mpegts::Datagram;
+
 /// What the first bytes of a UDP payload reveal.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PayloadHint {
@@ -10,28 +12,15 @@ pub struct PayloadHint {
     pub mpeg_ts: bool,
 }
 
-const TS_SYNC: u8 = 0x47;
-const TS_PACKET: usize = 188;
 const RTP_HEADER: usize = 12;
 
 /// Inspects a UDP payload for RTP and MPEG-TS signatures.
 pub fn inspect(payload: &[u8]) -> PayloadHint {
-    if is_transport_stream(payload) {
-        return PayloadHint {
-            rtp_type: None,
-            mpeg_ts: true,
-        };
-    }
     let rtp = payload.len() >= RTP_HEADER && payload[0] >> 6 == 2;
     PayloadHint {
         rtp_type: rtp.then(|| payload[1] & 0x7f),
-        mpeg_ts: rtp && is_transport_stream(&payload[RTP_HEADER..]),
+        mpeg_ts: Datagram::parse(payload).is_some(),
     }
-}
-
-/// Whether `p` consists of whole MPEG transport stream packets.
-pub fn is_transport_stream(p: &[u8]) -> bool {
-    !p.is_empty() && p.len() % TS_PACKET == 0 && p.iter().step_by(TS_PACKET).all(|&b| b == TS_SYNC)
 }
 
 /// Names the essence of an SDP-described stream from its RTP encoding name.
@@ -71,6 +60,7 @@ pub fn guess(protocol: &str, hint: PayloadHint, packets_per_sec: f64, avg_payloa
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocols::mpegts;
 
     fn rtp(payload_type: u8, len: usize) -> Vec<u8> {
         let mut p = vec![0u8; len];
@@ -82,9 +72,7 @@ mod tests {
     #[test]
     fn detects_payloads() {
         assert_eq!(inspect(&rtp(98, 300)).rtp_type, Some(98));
-        let mut ts = vec![0u8; TS_PACKET * 7];
-        ts.iter_mut().step_by(TS_PACKET).for_each(|b| *b = TS_SYNC);
-        assert!(inspect(&ts).mpeg_ts);
+        assert!(inspect(&mpegts::tests::packet(256, 0)).mpeg_ts);
         assert_eq!(inspect(b"hello world!"), PayloadHint::default());
     }
 

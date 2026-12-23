@@ -1,8 +1,9 @@
 //! SRT (Secure Reliable Transport), following draft-sharabayko-srt: the
 //! handshake and control packets, and the header of data packets.
 
-use super::media;
+use super::mpegts;
 use crate::util::{be16, be32};
+use std::time::Duration;
 
 const HEADER: usize = 16;
 /// Header and fixed part of a handshake.
@@ -14,12 +15,17 @@ const LIBRARY_VERSION: u32 = 0x0001_0500;
 const CAPABILITIES: u32 = 0x3f;
 const FLOW_WINDOW: u32 = 8192;
 const MTU: u32 = 1500;
+/// Sequence numbers are 31 bits wide.
+pub const SEQUENCE_BITS: u32 = 31;
+const SEQUENCE_MASK: u32 = u32::MAX >> (32 - SEQUENCE_BITS);
+/// Highest message number.
+const MAX_MESSAGE: u32 = (1 << 26) - 1;
 
 const EXTENSION_REQUEST: u16 = 1;
 const EXTENSION_RESPONSE: u16 = 2;
 const EXTENSION_STREAM_ID: u16 = 5;
 
-const INDUCTION: u32 = 1;
+pub const INDUCTION: u32 = 1;
 pub const CONCLUSION: u32 = 0xffff_ffff;
 const FIRST_REJECTION: u32 = 1000;
 
@@ -30,8 +36,8 @@ pub enum Packet {
     KeepAlive,
     /// The receiver has everything before this sequence number.
     Ack(u32),
-    /// The receiver misses packets.
-    LossReport,
+    /// The receiver misses packets with these sequence numbers, first and last included.
+    LossReport(Vec<(u32, u32)>),
     AckAck,
     Shutdown,
     Data(Data),
@@ -111,7 +117,7 @@ impl Handshake {
 /// exact layout; data packets only when they carry an MPEG transport stream.
 pub fn parse(p: &[u8]) -> Option<Packet> {
     if p.first()? & 0x80 == 0 {
-        return media::is_transport_stream(p.get(HEADER..)?).then(|| data(p).map(Packet::Data))?;
+        return mpegts::is_transport_stream(p.get(HEADER..)?).then(|| data(p).map(Packet::Data))?;
     }
     control(p)
 }
@@ -145,11 +151,26 @@ fn control(p: &[u8]) -> Option<Packet> {
         (1, 0 | 4) => Some(Packet::KeepAlive),
         // A light, small or full acknowledgement.
         (2, 4 | 16..=32) => be32(p, HEADER).map(Packet::Ack),
-        (3, 4..) if content % 4 == 0 => Some(Packet::LossReport),
+        (3, 4..) if content % 4 == 0 => Some(Packet::LossReport(losses(&p[HEADER..]))),
         (5, 0 | 4) => Some(Packet::Shutdown),
         (6, 0 | 4) => Some(Packet::AckAck),
         _ => None,
     }
+}
+
+/// Reads single sequence numbers, and pairs whose first has the top bit set.
+fn losses(list: &[u8]) -> Vec<(u32, u32)> {
+    let mut numbers = list.chunks_exact(4).filter_map(|n| be32(n, 0));
+    std::iter::from_fn(|| {
+        let first = numbers.next()?;
+        let last = if first > SEQUENCE_MASK {
+            numbers.next()?
+        } else {
+            first
+        };
+        Some((first & SEQUENCE_MASK, last & SEQUENCE_MASK))
+    })
+    .collect()
 }
 
 fn handshake(p: &[u8]) -> Option<Handshake> {
@@ -244,12 +265,7 @@ impl Caller {
             CONCLUSION,
             answer.cookie,
         );
-        let mut request = Vec::new();
-        request.extend(LIBRARY_VERSION.to_be_bytes());
-        request.extend(CAPABILITIES.to_be_bytes());
-        request.extend(self.latency.to_be_bytes());
-        request.extend(self.latency.to_be_bytes());
-        extension(&mut packet, EXTENSION_REQUEST, &request);
+        extension(&mut packet, EXTENSION_REQUEST, &live_mode(self.latency));
         if with_id {
             let mut id = self.stream_id.clone().into_bytes();
             id.resize(id.len().next_multiple_of(4), 0);
@@ -260,16 +276,109 @@ impl Caller {
     }
 
     fn handshake(&self, version: u32, extension: u16, kind: u32, cookie: u32) -> Vec<u8> {
-        let mut packet = header(0, 0);
-        packet.extend(version.to_be_bytes());
-        packet.extend([0, 0]);
-        packet.extend(extension.to_be_bytes());
-        for field in [self.sequence, MTU, FLOW_WINDOW, kind, self.socket, cookie] {
-            packet.extend(field.to_be_bytes());
+        let fields = [self.sequence, MTU, FLOW_WINDOW, kind, self.socket, cookie];
+        shake_hands(0, version, extension, fields)
+    }
+}
+
+fn shake_hands(peer: u32, version: u32, extension: u16, fields: [u32; 6]) -> Vec<u8> {
+    let mut packet = header(0, peer);
+    packet.extend(version.to_be_bytes());
+    packet.extend([0, 0]);
+    packet.extend(extension.to_be_bytes());
+    fields
+        .iter()
+        .for_each(|field| packet.extend(field.to_be_bytes()));
+    packet.extend([0; 16]);
+    packet
+}
+
+/// The listener's side of a connection: answers a caller and sends it media.
+#[derive(Debug, Clone)]
+pub struct Listener {
+    /// The listener's own socket id.
+    pub socket: u32,
+    /// The caller's socket id.
+    pub caller: u32,
+    /// The sequence number of the next data packet.
+    pub sequence: u32,
+    /// Counts the data packets, which carry one message each.
+    message: u32,
+}
+
+impl Listener {
+    pub fn new(socket: u32, call: &Handshake) -> Self {
+        Self {
+            socket,
+            caller: call.socket,
+            sequence: call.sequence,
+            message: 1,
         }
-        packet.extend([0; 16]);
+    }
+
+    /// The answer to an induction, which gives out a cookie.
+    pub fn induction(&self, cookie: u32) -> Vec<u8> {
+        self.handshake(MAGIC, INDUCTION, cookie)
+    }
+
+    /// The answer to a conclusion. Its latency, in milliseconds, holds both ways.
+    pub fn agreement(&self, latency: u16) -> Vec<u8> {
+        let mut packet = self.handshake(0b001, CONCLUSION, 0);
+        extension(&mut packet, EXTENSION_RESPONSE, &live_mode(latency));
         packet
     }
+
+    /// The answer to a caller that wants encryption, which needs a passphrase.
+    pub fn refusal(&self) -> Vec<u8> {
+        self.handshake(0, FIRST_REJECTION + 11, 0)
+    }
+
+    fn handshake(&self, extension: u16, kind: u32, cookie: u32) -> Vec<u8> {
+        let fields = [self.sequence, MTU, FLOW_WINDOW, kind, self.socket, cookie];
+        shake_hands(self.caller, 5, extension, fields)
+    }
+
+    /// The next data packet, sent `time` after the connection was agreed on.
+    pub fn data(&mut self, time: Duration, payload: &[u8]) -> Vec<u8> {
+        // A whole message in one packet.
+        const ALONE: u32 = 0b11 << 30;
+        let mut packet = Vec::with_capacity(HEADER + payload.len());
+        // Times wrap around after an hour and a bit.
+        for field in [
+            self.sequence,
+            ALONE | self.message,
+            time.as_micros() as u32,
+            self.caller,
+        ] {
+            packet.extend(field.to_be_bytes());
+        }
+        packet.extend(payload);
+        self.sequence = (self.sequence + 1) & SEQUENCE_MASK;
+        self.message = self.message % MAX_MESSAGE + 1;
+        packet
+    }
+}
+
+/// Marks a data packet as sent again.
+pub fn mark_repeated(packet: &mut [u8]) {
+    packet[4] |= 0x04;
+}
+
+/// Tells that an acknowledgement, the `number`th, has arrived.
+pub fn ack_ack(peer: u32, number: u32) -> Vec<u8> {
+    let mut packet = header(6, peer);
+    packet[4..8].copy_from_slice(&number.to_be_bytes());
+    packet
+}
+
+/// What both sides announce to stream live media.
+fn live_mode(latency: u16) -> Vec<u8> {
+    let mut content = Vec::new();
+    content.extend(LIBRARY_VERSION.to_be_bytes());
+    content.extend(CAPABILITIES.to_be_bytes());
+    content.extend(latency.to_be_bytes());
+    content.extend(latency.to_be_bytes());
+    content
 }
 
 fn header(kind: u16, peer: u32) -> Vec<u8> {
@@ -372,6 +481,37 @@ mod tests {
         let mut rtp = vec![0x80, 0, 0, 0];
         rtp.resize(172, 1);
         assert_eq!(parse(&rtp), None);
+    }
+
+    #[test]
+    fn answers_callers() {
+        let mut listener = Listener::new(5, &conclusion("read:cam1"));
+        assert_eq!((listener.caller, listener.sequence), (77, 1000));
+        let Some(Packet::Handshake(answer)) = parse(&listener.induction(42)) else {
+            panic!("not a handshake");
+        };
+        assert!(answer.answer && caller("").conclusion(&answer).is_some());
+        let Some(Packet::Handshake(answer)) = parse(&listener.agreement(200)) else {
+            panic!("not a handshake");
+        };
+        assert_eq!((answer.kind, answer.latency), (CONCLUSION, Some(200)));
+        let mut packet = listener.data(Duration::from_millis(3), &[0x47; 188]);
+        mark_repeated(&mut packet);
+        let Some(Packet::Data(data)) = parse(&packet) else {
+            panic!("not data");
+        };
+        assert_eq!((data.sequence, data.retransmitted), (1000, true));
+        assert_eq!(listener.sequence, 1001);
+    }
+
+    #[test]
+    fn reads_loss_reports() {
+        let mut packet = header(3, 1);
+        for number in [7, 0x8000_0009, 12] {
+            packet.extend(u32::to_be_bytes(number));
+        }
+        let expected = Packet::LossReport(vec![(7, 7), (9, 12)]);
+        assert_eq!(parse(&packet), Some(expected));
     }
 
     #[test]

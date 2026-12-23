@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>AvaScan Test Image</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-content: center; gap: 12px; background: #1c1c1e; color: #ebebf5; font: 14px system-ui; }
+  video { width: min(1280px, 100vw); background: #000; }
+  p { margin: 0; text-align: center; }
+</style>
+</head>
+<body>
+<video autoplay muted playsinline></video>
+<p role="status">Connecting…</p>
+<script>
+  const video = document.querySelector("video");
+  const say = (text) => (document.querySelector("p").textContent = text);
+  const states = { connected: "Playing over WebRTC", disconnected: "The connection is interrupted", failed: "The media cannot get through", closed: "Closed" };
+
+  async function play() {
+    const connection = new RTCPeerConnection();
+    connection.addTransceiver("video", { direction: "recvonly" });
+    connection.ontrack = (e) => (video.srcObject = e.streams[0] ?? new MediaStream([e.track]));
+    connection.onconnectionstatechange = () => say(states[connection.connectionState] ?? "Connecting…");
+    await connection.setLocalDescription();
+    await new Promise((resolve) => {
+      connection.onicegatheringstatechange = () => connection.iceGatheringState === "complete" && resolve();
+      setTimeout(resolve, 1000);
+    });
+    const answer = await fetch("whep", { method: "POST", headers: { "Content-Type": "application/sdp" }, body: connection.localDescription.sdp });
+    if (!answer.ok) throw new Error(await answer.text());
+    await connection.setRemoteDescription({ type: "answer", sdp: await answer.text() });
+  }
+  play().catch((error) => say(error.message));
+</script>
+</body>
+</html>

@@ -6,6 +6,8 @@ use std::io::{self, Read};
 
 /// RTMP TCP port.
 pub const PORT: u16 = 1935;
+/// Length of each part of the handshake.
+pub const HANDSHAKE: usize = 1536;
 /// Chunk size until a peer announces another one.
 const DEFAULT_CHUNK: usize = 128;
 /// Longest message accepted; key frames of high bit rate video stay well below.
@@ -135,8 +137,16 @@ fn invalid(what: &str) -> io::Error {
 
 /// A message cut into chunks of the default size.
 pub fn encode(kind: u8, stream: u32, body: &[u8]) -> Vec<u8> {
+    encode_at(0, kind, stream, body)
+}
+
+/// A message due `time` milliseconds after the start of its stream.
+pub fn encode_at(time: u32, kind: u8, stream: u32, body: &[u8]) -> Vec<u8> {
     const COMMANDS: u8 = 3;
-    let mut out = vec![COMMANDS, 0, 0, 0];
+    const LONG_TIME: u32 = 0xff_ffff;
+    let extended = (time >= LONG_TIME).then(|| time.to_be_bytes());
+    let mut out = vec![COMMANDS];
+    out.extend(&time.min(LONG_TIME).to_be_bytes()[1..]);
     out.extend(&(body.len() as u32).to_be_bytes()[1..]);
     out.push(kind);
     out.extend(stream.to_le_bytes());
@@ -144,9 +154,17 @@ pub fn encode(kind: u8, stream: u32, body: &[u8]) -> Vec<u8> {
         if i > 0 {
             out.push(0xc0 | COMMANDS);
         }
+        out.extend(extended.iter().flatten());
         out.extend(chunk);
     }
     out
+}
+
+/// A command or data message with these values.
+pub fn encode_values(kind: u8, stream: u32, values: &[Value]) -> Vec<u8> {
+    let mut body = Vec::new();
+    values.iter().for_each(|value| value.write(&mut body));
+    encode(kind, stream, &body)
 }
 
 /// An AMF0 value.
@@ -157,6 +175,10 @@ pub enum Value {
     Text(String),
     Object(Vec<(String, Value)>),
     Null,
+}
+
+pub fn text(text: &str) -> Value {
+    Value::Text(text.into())
 }
 
 impl Value {
@@ -359,18 +381,15 @@ mod tests {
 
     fn connect() -> Vec<u8> {
         let url = format!("rtmp://10.0.0.5/{}", "live".repeat(40));
-        let mut body = Vec::new();
-        for value in [
+        let values = [
             Value::Text("connect".into()),
             Value::Number(1.0),
             Value::Object(vec![
                 ("app".into(), Value::Text("live".into())),
                 ("tcUrl".into(), Value::Text(url)),
             ]),
-        ] {
-            value.write(&mut body);
-        }
-        encode(kind::COMMAND, 0, &body)
+        ];
+        encode_values(kind::COMMAND, 0, &values)
     }
 
     #[test]
@@ -386,6 +405,16 @@ mod tests {
         assert_eq!(video_codec(&message.body).as_deref(), Some("H.264"));
         assert_eq!(reader.received, input.len() as u64);
         assert!(reader.message().is_err());
+    }
+
+    #[test]
+    fn repeats_long_times_in_every_chunk() {
+        for time in [40, 0xff_ffff, 20_000_000] {
+            let message = encode_at(time, kind::VIDEO, 1, &[0x17; 300]);
+            let mut reader = ChunkReader::new(message.as_slice());
+            assert_eq!(reader.message().unwrap().body, [0x17; 300]);
+            assert_eq!(reader.received, message.len() as u64);
+        }
     }
 
     #[test]

@@ -16,6 +16,16 @@ const web = (ip, port = 80) => ({ label: "Open Web Interface", url: `http://${ip
 const ssh = (ip) => ({ label: "Open SSH Terminal", url: `ssh://${ip}:22` });
 const vnc = (ip) => ({ label: "Open VNC Connection", url: `vnc://${ip}:5900` });
 
+const STREAM_COLUMNS = ["Protocol", "Server Address", "Client Address", "Stream", "Details", "Rate", "Last Seen"];
+const STREAMS = [
+  [["RTSP", "192.168.10.60:554", "192.168.10.21:51512", "rtsp://192.168.10.60/stream1", "H264 video, AAC/48000/2 audio", "8.12 Mb/s", "0s"]],
+  [["RTMP", "192.168.10.70:1935", "192.168.10.91:50210", "rtmp://192.168.10.70/live", "Publishing", "6.03 Mb/s", "0s"]],
+  [["HLS", "192.168.10.70:8080", "192.168.10.33", "http://192.168.10.70:8080/show/index.m3u8", "", "4.40 Mb/s", "2s"]],
+  [["SRT", "192.168.10.70:8890", "192.168.10.92:42817", "srt://192.168.10.70:8890?streamid=read:show", "120 ms latency, AES-128", "10.21 Mb/s", "0s"]],
+  [["WebRTC", "192.168.10.70:8189", "192.168.10.34:60122", "", "", "2.51 Mb/s", "0s"]],
+  [["MPEG-TS", "192.168.10.71:40212", "239.1.1.1:5000", "udp://239.1.1.1:5000", "H264 video, AAC audio", "6.20 Mb/s", "0s"]],
+];
+
 const VENDORS = [
   ["vendor-qsys", "Q-SYS Q-LAN", [[["Core-110f", "192.168.10.70", "core", "192.168.10.70", "1s"]]]],
   ["vendor-avdecc", "AVDECC (AVB / Milan)", [[["", "00:1b:92:ff:fe:01:02:03", "Model 00:1b:92:00:00:00:01:02", "", "2s"]]]],
@@ -118,13 +128,10 @@ const SNAPSHOT = {
     t("omt", "OMT", ["Source", "Machine", "IP Address", "Port", "Last Seen"], [
       [["Stage camera", "VMIX-PC", "192.168.10.91", "6400", "3s"]],
     ]),
-    t("live-streams", "Live Streams", ["Protocol", "Server Address", "Client Address", "Stream", "Details", "Rate", "Last Seen"], [
-      [["RTSP", "192.168.10.60:554", "192.168.10.21:51512", "rtsp://192.168.10.60/stream1", "H264 video, AAC/48000/2 audio", "8.12 Mb/s", "0s"]],
-      [["RTMP", "192.168.10.70:1935", "192.168.10.91:50210", "rtmp://192.168.10.70/live", "Publishing", "6.03 Mb/s", "0s"]],
-      [["HLS", "192.168.10.70:8080", "192.168.10.33", "http://192.168.10.70:8080/show/index.m3u8", "", "4.40 Mb/s", "2s"]],
-      [["SRT", "192.168.10.70:8890", "192.168.10.92:42817", "srt://192.168.10.70:8890?streamid=read:show", "120 ms latency, AES-128", "10.21 Mb/s", "0s"]],
-      [["WebRTC", "192.168.10.70:8189", "192.168.10.34:60122", "", "", "2.51 Mb/s", "0s"]],
-    ]),
+    t("live-streams", "Live Streams", STREAM_COLUMNS, STREAMS),
+    ...["RTSP", "RTMP", "HLS", "SRT", "WebRTC", "MPEG-TS"].map((name) =>
+      t(`stream-${name.toLowerCase()}`, `${name} Streams`, STREAM_COLUMNS, STREAMS.filter(([cells]) => cells[0] === name)),
+    ),
     t("projectors", "Projectors", ["Name", "IP Address", "Manufacturer", "Model", "Power", "Input", "Lamp Hours", "Faults", "Status", "PJLink Class", "Firmware", "Last Asked"], [
       [["Screen left", "192.168.10.101", "Epson", "EB-L1505U", "On", "Digital 1", "1200 h", "None", "Reachable", "2", "1.04", "12s"]],
       [["Screen right", "192.168.10.102", "Panasonic", "PT-RZ120", "Standby", "", "860 h", "Filter warning", "Reachable", "1", "", "12s"]],
@@ -213,10 +220,10 @@ const TOOL_LOG = [
   ["modbus-client", "in", "192.168.10.60:502", "Holding registers 0–5: 230 231 229 50 0 1", ""],
   ["modbus-client", "out", "192.168.10.60:502", "FC5 Write coils 4 = 1 (unit 1)", ""],
   ["modbus-client", "in", "192.168.10.60:502", "Written", ""],
-  ["stream-client", "info", "rtsp://192.168.10.60/stream1", "Media is arriving", ""],
-  ["stream-client", "in", "rtsp://192.168.10.60/stream1", "Carries H264 video, AAC/48000/2 audio", ""],
-  ["stream-client", "in", "rtsp://192.168.10.60/stream1", "8.12 Mb/s, 4310 packets, none lost", ""],
-  ["stream-client", "error", "rtsp://192.168.10.60/stream1", "Nothing received for 10 s. Trying again every 5 s", ""],
+  ["rtsp-client", "info", "rtsp://192.168.10.60/stream1", "Media is arriving", ""],
+  ["rtsp-client", "in", "rtsp://192.168.10.60/stream1", "Carries H264 video, AAC/48000/2 audio", ""],
+  ["rtsp-client", "in", "rtsp://192.168.10.60/stream1", "8.12 Mb/s, 4310 packets, none lost", ""],
+  ["rtsp-client", "error", "rtsp://192.168.10.60/stream1", "Nothing received for 10 s. Trying again every 5 s", ""],
 ].map(([tool, direction, peer, text, hex], i) => ({ seq: i + 1, at: Date.now() - (10 - i) * 1500, tool, direction, peer, text, hex, bytes: hex ? hex.split(" ").length : 0 }));
 const running = new Map([
   ["mqtt-broker", { kind: "mqtt-broker", port: 1883, host: "", folder: "", peers: ["192.168.10.40:51522"] }],

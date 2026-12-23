@@ -9,6 +9,19 @@ import { ICONS } from "./sections.js";
 
 const MAX_LOG = 5000;
 
+/** Checks a stream: plays it without showing it. */
+const streamCheck = (protocol, address, note, login) => ({
+  title: `${protocol} Check`, setting: "address", address, login,
+  hint: `Plays a stream without showing it, and logs its tracks, bit rate and lost packets until stopped. ${note}`,
+});
+const LOGIN = ["username", "password"];
+
+/** Sends the moving test image of a protocol. */
+const testImage = (protocol, port, use) => ({
+  title: `${protocol} Test Image`, port,
+  hint: `Sends a moving test image with the name of the protocol, 1280x720 at 25 frames per second in H.264, without sound. ${use}`,
+});
+
 /** Every tool: default port (none when the address has it), extra setting, login fields, how it sends, and a short explanation. */
 export const TOOLS = {
   "tcp-server": { title: "TCP Server", port: 5000, send: "peers", hint: "Accepts TCP connections and logs what each client sends." },
@@ -45,9 +58,23 @@ export const TOOLS = {
     title: "PJLink Client", port: 4352, setting: "host", login: ["password"], send: "form",
     hint: "Controls projectors and displays that speak PJLink. Leave the password empty unless the projector asks for one.",
   },
-  "stream-client": {
-    title: "Stream Check", setting: "address", login: ["username", "password"],
-    hint: "Plays a stream without showing it: logs its tracks, bit rate and lost packets until stopped. Takes rtsp://, rtmp:// and srt:// addresses, HLS playlists (.m3u8) and WebRTC over WHEP (…/whep; checks the connection, not the media).",
+  "rtsp-client": streamCheck("RTSP", "rtsp://192.168.1.50/stream1", "The login is optional.", LOGIN),
+  "rtmp-client": streamCheck("RTMP", "rtmp://192.168.1.50/live/stream1", "A key can follow the name, as in stream1?key=…"),
+  "hls-client": streamCheck("HLS", "http://192.168.1.50/stream1/index.m3u8", "Takes the address of the playlist. The login is optional.", LOGIN),
+  "srt-client": streamCheck("SRT", "srt://192.168.1.50:8890?streamid=read:stream1", "Calls a listener; the stream ID is optional, and encrypted streams cannot be checked."),
+  "webrtc-client": {
+    ...streamCheck("WebRTC", "http://192.168.1.50:8889/stream1/whep", "", LOGIN),
+    hint: "Asks a WHEP server for a stream, and logs its tracks and whether the path of the media is open. The media itself is encrypted for a player and not checked. The login is optional.",
+  },
+  "mpeg-ts-client": streamCheck("MPEG-TS", "udp://239.1.1.1:5000", "Joins a multicast group, or receives what is sent to this computer (udp://@:5000). Use rtp:// or udp://; both take streams with and without RTP."),
+  "rtsp-server": testImage("RTSP", 8554, "Open rtsp://<this computer>:<port>/test in a player such as VLC."),
+  "rtmp-server": testImage("RTMP", 1935, "Open rtmp://<this computer>:<port>/live/test in a player such as VLC. Players connect here; it does not publish to other servers."),
+  "hls-server": testImage("HLS", 8888, "Open http://<this computer>:<port>/test.m3u8 in Safari or a player such as VLC."),
+  "srt-server": testImage("SRT", 8890, "Listens for callers: open srt://<this computer>:<port> in a player, or enter it as an SRT caller in a receiver."),
+  "webrtc-server": testImage("WebRTC", 8889, "Open http://<this computer>:<port>/ in a browser, or add /whep for a WHEP player."),
+  "mpeg-ts-server": {
+    ...testImage("MPEG-TS", undefined, "Goes to a multicast group in this network or to one receiver, in plain UDP (udp://) or RTP (rtp://)."),
+    setting: "address", address: "udp://239.1.1.1:5000", host: "udp://239.1.1.1:5000",
   },
   "iperf3-client": {
     title: "iPerf3 Client", port: 5201, setting: "host", send: "form",
@@ -97,7 +124,7 @@ export const isRunning = (kind) => running.has(kind);
 
 function settings(kind) {
   const saved = JSON.parse(localStorage.getItem(`avascan.tool.${kind}`) ?? "{}");
-  return { port: TOOLS[kind].port, host: "", folder: "", username: "", ...saved };
+  return { port: TOOLS[kind].port, host: TOOLS[kind].host ?? "", folder: "", username: "", ...saved };
 }
 
 /** Keeps the settings for next time, except the password, also when it is part of an address. */
@@ -130,7 +157,7 @@ export function renderTool(kind) {
   const picksFolders = !!window.__TAURI__; // elsewhere the folder is on the computer that runs AvaScan
   const setting = {
     host: `<label>Host <input id="tool-host" class="text-field wide" placeholder="192.168.1.10" value="${escapeHtml(s.host)}" spellcheck="false"></label>`,
-    address: `<label>Address <input id="tool-host" class="text-field address" placeholder="rtsp://192.168.1.50/stream1" value="${escapeHtml(s.host)}" spellcheck="false"></label>`,
+    address: `<label>Address <input id="tool-host" class="text-field address" placeholder="${tool.address}" value="${escapeHtml(s.host)}" spellcheck="false"></label>`,
     folder: `<label>Folder <input id="tool-folder" class="text-field wide" placeholder="${tool.optional ? "Test page" : "/path/to/folder"}" value="${escapeHtml(s.folder)}" spellcheck="false"></label>
       ${picksFolders ? `<button id="tool-choose" class="button">Choose…</button>` : ""}`,
   }[tool.setting] ?? "";

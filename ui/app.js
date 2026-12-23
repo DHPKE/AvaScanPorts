@@ -1,6 +1,6 @@
 // AvaScan front end: polls the Rust engine for snapshots and renders them.
 
-import { EMPTY_HINTS, KEYWORDS, SECTIONS, ICONS, VENDOR_ICONS, cell } from "./sections.js";
+import { ICONS, PROTOCOL_PAGES, SECTIONS, STREAMS_HINT, VENDOR_ICONS, cell, isProtocol, keywordsOf, protocolTool } from "./sections.js";
 import { copyText, count, escapeHtml, patch } from "./dom.js";
 import { describeRows, drawTable, linesOf, matchingRows, revealLine, toCsv } from "./table.js";
 import { deviceOf, drawInspector, rowText } from "./inspector.js";
@@ -28,6 +28,7 @@ const ui = {
   navSearch: $("nav-search"),
   navToggle: $("nav-toggle"),
   view: $("view"),
+  pages: $("pages"),
   title: $("view-title"),
   subtitle: $("view-subtitle"),
   iface: $("interface"),
@@ -63,19 +64,25 @@ const state = {
   interfaces: [],
   filters: new Map(), // section -> text typed in the filter
   sorts: new Map(), // table id -> { column, desc }
+  protocolPage: "streams", // which of PROTOCOL_PAGES the streaming protocols show
   selected: null, // { table, key, row }: the line the keyboard and the details are at
   inspecting: false, // whether the details are open
   collapsed: new Set(SECTIONS.map((g) => g.group).filter(Boolean)), // every group starts collapsed
-  unseenShown: false, // whether the sidebar lists vendors not seen on the network
   openGroups: new Set(), // expanded row groups, by the key of their line
   lastAnswer: null, // when the engine last answered
   lost: false, // whether it stopped answering
 };
 
 const tableById = (id) => state.snapshot?.tables.find((t) => t.id === id);
-const toolKind = (section) => (section.startsWith("tool-") ? section.slice(5) : null);
+/** The server and client tools a section has. */
+function toolsOf(section) {
+  if (section.startsWith("tool-")) return [section.slice(5)];
+  return isProtocol(section) ? [protocolTool(section, "client"), protocolTool(section, "server")] : [];
+}
+/** The tool on show, if any. */
+const currentTool = () => toolsOf(state.section).find((kind) => !isProtocol(state.section) || kind === protocolTool(state.section, state.protocolPage));
 /** The table of the page on show, if it has one. */
-const currentTable = () => tableById(state.section === "dhcp-server" ? DHCP_TABLE : state.section);
+const currentTable = () => (currentTool() ? undefined : tableById(state.section === "dhcp-server" ? DHCP_TABLE : state.section));
 
 /** Runs an action and tells the user if it fails. True when it worked. */
 async function attempt(action) {
@@ -90,8 +97,6 @@ async function attempt(action) {
 
 // ---------- Sidebar ----------
 
-const isUnseen = (id) => id.startsWith("vendor-") && !tableById(id)?.rows.length;
-
 /** Sidebar groups, with table-backed and tool groups filled in. */
 function navGroups() {
   const tables = state.snapshot?.tables ?? [];
@@ -100,8 +105,7 @@ function navGroups() {
     if (g.tablePrefix) {
       const items = tables
         .filter((t) => t.id.startsWith(g.tablePrefix))
-        .map((t) => ({ id: t.id, title: t.title, icon: VENDOR_ICONS[t.id] ?? "vendors" }))
-        .sort((a, b) => Number(isUnseen(a.id)) - Number(isUnseen(b.id)));
+        .map((t) => ({ id: t.id, title: t.title, icon: VENDOR_ICONS[t.id] ?? "vendors" }));
       return { ...g, items };
     }
     if (g.tools) {
@@ -112,22 +116,24 @@ function navGroups() {
   });
 }
 
+const groupOf = (section) => navGroups().find((g) => g.items.some((s) => s.id === section));
+
 /** Sidebar groups narrowed to the items matching the search field (by item, group or keyword). */
 function visibleGroups() {
   const query = ui.navSearch.value.trim().toLowerCase();
   if (!query) return navGroups();
   const matches = (text) => text?.toLowerCase().includes(query);
   return navGroups()
-    .map((g) => (matches(g.group) ? g : { ...g, items: g.items.filter((s) => matches(s.title) || matches(KEYWORDS[s.id])) }))
+    .map((g) => (matches(g.group) ? g : { ...g, items: g.items.filter((s) => matches(s.title) || matches(keywordsOf(s))) }))
     .filter((g) => g.items.length);
 }
 
-/** Whether a section is a server or client that runs. */
-const isOn = (id) => (toolKind(id) ? isRunning(toolKind(id)) : id === "dhcp-server" && !!state.snapshot?.dhcp);
+/** Whether a server or client of a section runs. */
+const isOn = (id) => toolsOf(id).some(isRunning) || (id === "dhcp-server" && !!state.snapshot?.dhcp);
 
 /** The badge of a collapsed group: what it found, or how many of its tools run. */
 function groupBadge({ counts, tools, items }) {
-  const found = counts ? (tableById(counts.table)?.rows.length ?? 0) : items.filter((s) => (tools ? isOn(s.id) : tableById(s.id)?.rows.length)).length;
+  const found = counts ? (tableById(counts.table)?.rows.length ?? 0) : items.filter((s) => !s.child && (tools ? isOn(s.id) : tableById(s.id)?.rows.length)).length;
   if (!found) return "";
   const meaning = counts ? `${count(found, counts.noun)} found` : tools ? `${found} running` : `${count(found, "entry", "entries")} with results`;
   return `<span class="badge${tools ? " running" : ""}" title="${meaning}" aria-label="${meaning}">${found}</span>`;
@@ -150,7 +156,7 @@ function renderNav() {
   const searching = !!ui.navSearch.value.trim();
   const itemHtml = (s) => {
     const current = s.id === state.section;
-    return `<button class="source-item${isUnseen(s.id) ? " unseen" : ""}" data-key="${s.id}" data-section="${s.id}"${current ? ' aria-current="page"' : ""}>
+    return `<button class="source-item${s.child ? " child" : ""}" data-key="${s.id}" data-section="${s.id}"${current ? ' aria-current="page"' : ""}>
       ${ICONS[s.icon ?? s.id]}<span class="name">${escapeHtml(s.title)}</span>${badge(s.id)}
     </button>`;
   };
@@ -158,16 +164,10 @@ function renderNav() {
     const { group, items } = g;
     if (!group) return items.map(itemHtml).join("");
     const open = searching || !state.collapsed.has(group);
-    const unseen = searching ? [] : items.filter((s) => isUnseen(s.id) && s.id !== state.section);
-    const more = unseen.length
-      ? `<button class="source-more" data-key="unseen" aria-expanded="${state.unseenShown}">${ICONS.chevron}Not seen (${unseen.length})</button>
-        ${state.unseenShown ? unseen.map(itemHtml).join("") : ""}`
-      : "";
-    const list = items.filter((s) => !unseen.includes(s)).map(itemHtml).join("");
     return `<button class="source-group" data-key="group-${escapeHtml(group)}" data-group="${escapeHtml(group)}" aria-expanded="${open}">
         ${ICONS.chevron}<span class="name">${escapeHtml(group)}</span>${open ? "" : groupBadge(g)}
       </button>
-      <div class="source-items" data-key="items-${escapeHtml(group)}"${open ? "" : " hidden"}>${list}${more}</div>`;
+      <div class="source-items" data-key="items-${escapeHtml(group)}"${open ? "" : " hidden"}>${items.map(itemHtml).join("")}</div>`;
   };
   patch(ui.nav, visibleGroups().map(groupHtml).join("") || `<p class="footnote nav-empty">No section matches.</p>`);
 }
@@ -189,8 +189,7 @@ ui.nav.addEventListener("click", (e) => {
   if (!button) return;
   const { group, section } = button.dataset;
   if (section) return selectSection(section);
-  if (!group) state.unseenShown = !state.unseenShown;
-  else if (!state.collapsed.delete(group)) state.collapsed.add(group);
+  if (!state.collapsed.delete(group)) state.collapsed.add(group);
   renderNav();
 });
 
@@ -207,7 +206,7 @@ function selectSection(id) {
   if (id === state.section) return render();
   if (id === ANALYZER) state.returnTo = state.section;
   state.section = id;
-  state.collapsed.delete(navGroups().find((g) => g.items.some((s) => s.id === id))?.group); // keep the selected item visible
+  state.collapsed.delete(groupOf(id)?.group); // keep the selected item visible
   state.selected = null;
   state.inspecting = false;
   ui.filter.value = state.filters.get(id) ?? "";
@@ -224,7 +223,8 @@ function render() {
   updateToolbar();
   updateStatus();
   updateDhcp();
-  const kind = toolKind(state.section);
+  renderPageSwitch();
+  const kind = currentTool();
   if (kind) renderToolPage(kind);
   else if (state.section === "dhcp-server") renderDhcpPage();
   else if (state.section === ANALYZER) renderAnalyzerPage();
@@ -238,6 +238,32 @@ function setTitle(title, subtitle = "") {
   ui.subtitle.textContent = subtitle;
 }
 
+const sectionTitle = () => groupOf(state.section)?.items.find((s) => s.id === state.section).title ?? "";
+
+/** The switch between the pages of a streaming protocol; a dot marks a tool that runs. */
+function renderPageSwitch() {
+  ui.pages.hidden = !isProtocol(state.section);
+  if (ui.pages.hidden) return;
+  const button = ({ id, title }) => {
+    const on = isRunning(protocolTool(state.section, id));
+    return `<button data-key="${id}" data-page="${id}" aria-pressed="${id === state.protocolPage}">${title}${on ? ` <span class="dot ok" role="img" aria-label="running"></span>` : ""}</button>`;
+  };
+  patch(ui.pages, PROTOCOL_PAGES.map(button).join(""));
+}
+
+function selectPage(page) {
+  state.protocolPage = page;
+  state.selected = null;
+  state.inspecting = false;
+  ui.view.replaceChildren();
+  ui.view.scrollTop = 0;
+  render();
+}
+ui.pages.addEventListener("click", (e) => {
+  const page = e.target.closest("[data-page]")?.dataset.page;
+  if (page) selectPage(page);
+});
+
 function renderAnalyzerPage() {
   const { ip, name } = analyzedDevice();
   setTitle("Packet Analyzer", name ? `${ip} · ${name}` : ip);
@@ -245,7 +271,7 @@ function renderAnalyzerPage() {
 }
 
 function renderToolPage(kind) {
-  setTitle(TOOLS[kind].title, isRunning(kind) ? "Running" : "");
+  setTitle(sectionTitle(), isRunning(kind) ? "Running" : "");
   if (ui.view.querySelector(`.tool[data-kind="${kind}"]`)) updateTool(kind);
   else renderTool(kind);
 }
@@ -265,11 +291,15 @@ function currentLines(table) {
 }
 
 function renderTablePage(table) {
-  const title = navGroups().flatMap((g) => g.items).find((s) => s.id === state.section)?.title ?? "";
+  const title = sectionTitle();
   if (!table) return setTitle(title);
   const { rows, lines } = currentLines(table);
   setTitle(title, describeRows(table, rows));
-  if (!table.rows.length) return patch(ui.view, emptyState(`No ${table.title}`, EMPTY_HINTS[table.id] ?? scanHint()));
+  if (!table.rows.length) {
+    const pages = isProtocol(table.id) ? emptyStreamActions : "";
+    const hint = pages || table.id === "live-streams" ? STREAMS_HINT : scanHint();
+    return patch(ui.view, emptyState(`No ${table.title}`, hint, pages));
+  }
   if (!rows.length) {
     const clear = `<button class="button" data-action="clear-filter">Clear Filter</button>`;
     return patch(ui.view, emptyState(`Nothing matches “${ui.filter.value.trim()}”`, `${describeRows(table, rows)} in ${title}.`, clear));
@@ -292,6 +322,9 @@ function renderDhcpPage() {
 
 const emptyState = (title, message, action = "") =>
   `<div class="empty">${ICONS.mdns}<h2>${escapeHtml(title)}</h2><p>${escapeHtml(message)}</p>${action}</div>`;
+
+const emptyStreamActions = `<p>Without either, you can check a stream by its address, or send a test image to a player.</p>
+  <div class="empty-actions"><button class="button" data-page="client">Check a Stream</button><button class="button" data-page="server">Send Test Image</button></div>`;
 
 const scanHint = () => (state.snapshot.scanning ? "Listening on the network…" : "Start a scan to discover devices.");
 
@@ -362,8 +395,9 @@ ui.view.addEventListener("click", (e) => {
     setFilter("");
     return ui.filter.focus();
   }
-  const section = e.target.closest("[data-section]")?.dataset.section;
+  const { section, page } = e.target.closest("[data-section], [data-page]")?.dataset ?? {};
   if (section) return selectSection(section);
+  if (page) return selectPage(page);
   const table = tableById(e.target.closest("table[data-table]")?.dataset.table);
   if (!table) return;
   const column = e.target.closest("[data-column]")?.dataset.column;
