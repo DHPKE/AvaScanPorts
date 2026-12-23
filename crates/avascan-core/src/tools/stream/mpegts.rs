@@ -4,6 +4,7 @@
 use super::{failed, invalid, is_timeout, Address, Monitor, Sequence, POLL, TIMEOUT};
 use crate::net;
 use crate::protocols::mpegts::{self, Continuity, Datagram};
+use crate::sockets::{self, Transport};
 use std::io;
 use std::net::{IpAddr, UdpSocket};
 use std::time::Instant;
@@ -66,7 +67,9 @@ fn open(address: &Address) -> io::Result<UdpSocket> {
             io::ErrorKind::AddrNotAvailable => {
                 invalid("This stream goes to another computer: only multicast streams, and those sent to this computer, can be checked here")
             }
-            io::ErrorKind::AddrInUse => failed("Another program already receives on this port"),
+            io::ErrorKind::AddrInUse => {
+                failed(sockets::occupied(Transport::Udp, to.port(), sockets::OWN))
+            },
             _ => e,
         })?,
     };

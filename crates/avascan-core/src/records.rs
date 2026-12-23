@@ -3,11 +3,12 @@
 use crate::names::Names;
 use crate::protocols::ptp::{GrandmasterInfo, Version};
 use crate::protocols::{clx, psn};
+use crate::sockets::Transport;
 use crate::util::{ago, bitrate, count, hex_colon, join, size, timeticks};
 use crate::workers::ports::service_name;
 use serde::Serialize;
 use std::collections::BTreeSet;
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
 use std::time::{Duration, Instant};
 
 /// A record that can be shown as a row of a table.
@@ -926,6 +927,63 @@ impl Row for Connection {
             self.remote.clone(),
             self.state.clone(),
             self.pids.clone(),
+        ]
+    }
+}
+
+/// A port of this computer that a program listens or receives on.
+#[derive(Debug, Clone)]
+pub struct LocalPort {
+    pub transport: Transport,
+    pub port: u16,
+    pub used_by: String,
+    /// AvaScan itself has it.
+    pub own: bool,
+    pub addresses: BTreeSet<IpAddr>,
+    pub pids: BTreeSet<u32>,
+}
+
+impl LocalPort {
+    pub fn new(transport: Transport, port: u16, used_by: String, own: bool) -> Self {
+        Self {
+            transport,
+            port,
+            used_by,
+            own,
+            addresses: BTreeSet::new(),
+            pids: BTreeSet::new(),
+        }
+    }
+
+    /// Where the port can be reached.
+    fn reach(&self) -> String {
+        if self.addresses.iter().any(IpAddr::is_unspecified) {
+            "All addresses".into()
+        } else if self.addresses.iter().all(IpAddr::is_loopback) {
+            "This computer only".into()
+        } else {
+            join(&self.addresses)
+        }
+    }
+}
+
+impl Row for LocalPort {
+    const COLUMNS: &'static [&'static str] = &[
+        "Port",
+        "Protocol",
+        "Service",
+        "Used By",
+        "Reachable At",
+        "PID",
+    ];
+    fn cells(&self, _: Instant) -> Vec<String> {
+        vec![
+            self.port.to_string(),
+            self.transport.name().into(),
+            self.transport.usual_service(self.port).into(),
+            self.used_by.clone(),
+            self.reach(),
+            join(&self.pids),
         ]
     }
 }

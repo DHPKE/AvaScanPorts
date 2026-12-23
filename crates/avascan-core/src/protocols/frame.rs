@@ -284,7 +284,8 @@ impl Ipv4<'_> {
     }
 }
 
-fn tcp_service(port: u16) -> Option<&'static str> {
+/// Well-known TCP services.
+pub fn tcp_service(port: u16) -> Option<&'static str> {
     Some(match port {
         80 | 8080 => "HTTP",
         443 => "HTTPS",

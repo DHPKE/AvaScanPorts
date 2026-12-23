@@ -7,10 +7,11 @@
 
 use avascan_core::analyzer::Query;
 use avascan_core::tools::{Kind, Outgoing, ToolConfig};
-use avascan_core::{DhcpConfig, Engine, ScanOptions, Tools};
+use avascan_core::{occupied, DhcpConfig, Engine, ScanOptions, Tools, Transport};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
+use std::error::Error;
 use std::io::{self, Read};
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -123,7 +124,7 @@ fn main() {
     let server = match Server::http(&listen) {
         Ok(server) => Arc::new(server),
         Err(err) => {
-            eprintln!("Cannot listen on {listen}: {err}");
+            eprintln!("Cannot listen on {listen}: {}", describe(&*err, &listen));
             std::process::exit(1);
         }
     };
@@ -144,6 +145,18 @@ fn main() {
         .collect();
     for worker in workers {
         let _ = worker.join();
+    }
+}
+
+/// Why the server cannot listen: a taken port with its owner, or the system's reason.
+fn describe(error: &(dyn Error + 'static), listen: &str) -> String {
+    let taken = error
+        .downcast_ref::<io::Error>()
+        .is_some_and(|e| e.kind() == io::ErrorKind::AddrInUse);
+    let port = listen.rsplit(':').next().and_then(|port| port.parse().ok());
+    match port {
+        Some(port) if taken => occupied(Transport::Tcp, port, "AvaScan"),
+        _ => error.to_string(),
     }
 }
 
@@ -246,7 +259,11 @@ fn run(app: &App, command: &str, args: &Map<String, Value>) -> Result<Value, Str
             engine.stop_dhcp();
             Ok(Value::Null)
         }
-        "snapshot" => to_json(engine.snapshot()),
+        "snapshot" => {
+            let mut snapshot = engine.snapshot();
+            snapshot.tables.push(tools.local_ports());
+            to_json(snapshot)
+        }
         "analyzer_focus" => {
             engine.analyze(arg::<Option<Ipv4Addr>>(args, "ip")?);
             Ok(Value::Null)

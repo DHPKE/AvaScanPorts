@@ -19,6 +19,7 @@ export const ICONS = {
   vlans: icon("M4 5h16M4 10h16M4 15h10M4 20h6M18 14l3 3-3 3"),
   protocols: icon("M4 20V4M4 20h16M8 16v-4M12 16V8M16 16v-6"),
   connections: icon("M7 7h10M13 3l4 4-4 4M17 17H7M11 13l-4 4 4 4"),
+  "local-ports": icon("M4 5h16v14H4zM8 15v-4h2V9h4v2h2v4z"),
   events: icon("M5 4h14v16H5zM9 8h6M9 12h6M9 16h3"),
   services: icon("M4 5h16v5H4zM4 14h16v5H4zM8 7.5h.01M8 16.5h.01M12 7.5h5M12 16.5h5"),
   ndi: icon("M3 6h13v12H3zM16 10l5-3v10l-5-3"),
@@ -76,6 +77,7 @@ const KEYWORDS = {
   "stream-webrtc": "WHEP",
   "stream-omt": "Open Media Transport vMix",
   "tool-ntp-client": "time clock",
+  "local-ports": "used occupied in use listening conflict",
 };
 export const keywordsOf = ({ id }) => `${KEYWORDS[id] ?? ""} ${isProtocol(id) ? PROTOCOL_KEYWORDS : ""}`;
 
@@ -162,6 +164,7 @@ export const SECTIONS = [
     counts: { table: "protocols", noun: "protocol" },
     items: [
       { id: "protocols", title: "Protocols" },
+      { id: "local-ports", title: "Local Ports" },
       { id: "connections", title: "Connections" },
       { id: "events", title: "Activity" },
     ],
@@ -205,6 +208,7 @@ export const COUNTS = [
   { id: "lldp", title: "LLDP Neighbors" },
   { id: "vlans", title: "VLANs" },
   { id: "multicast", title: "Multicast Groups" },
+  { id: "local-ports", title: "Local Ports" },
 ];
 
 /** Reads a cell of `row` by column title. */

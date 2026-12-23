@@ -484,7 +484,7 @@ pub struct TableRow {
 }
 
 impl Table {
-    fn new<'a, K: Debug, R: Row + 'a>(
+    pub(crate) fn new<'a, K: Debug, R: Row + 'a>(
         id: &'static str,
         title: &'static str,
         records: impl Iterator<Item = (K, &'a R)>,

@@ -4,6 +4,8 @@
 use super::Ctx;
 use crate::ingest;
 use crate::protocols::{ableton_link, artnet, clx, psn, ptp, qsys, sacn, sap};
+use crate::sockets::{self, Transport};
+use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -84,15 +86,17 @@ impl Listener {
         let socket = match crate::net::udp_socket(port, &self.groups, ctx.iface.ipv4) {
             Ok(s) => s,
             Err(e) => {
-                let hint = if port < 1024 {
-                    " (requires administrator privileges)"
-                } else {
-                    ""
+                let problem = match e.kind() {
+                    io::ErrorKind::AddrInUse => {
+                        sockets::occupied(Transport::Udp, port, sockets::OWN)
+                    }
+                    io::ErrorKind::PermissionDenied if port < 1024 => {
+                        format!("Port {port} needs administrator rights")
+                    }
+                    _ => format!("Port {port}: {e}"),
                 };
-                ctx.inventory.log(
-                    "Warning",
-                    format!("{name} listener on port {port} unavailable: {e}{hint}"),
-                );
+                ctx.inventory
+                    .log("Warning", format!("{name} listener unavailable. {problem}"));
                 return;
             }
         };
