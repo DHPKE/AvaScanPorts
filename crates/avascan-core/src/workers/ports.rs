@@ -1,9 +1,10 @@
-//! TCP service discovery on known hosts: which management and control ports
-//! are open, and what answers on them (HTTP page titles, SSH banners).
+//! Service discovery on known hosts: which management and control ports are
+//! open, and what answers on them (HTTP page titles, SSH banners, NTP servers).
 
 use super::Ctx;
 use crate::limits::{self, Capped};
 use crate::names::NameSource;
+use crate::protocols::ntp;
 use crate::records::Service;
 use crate::util::unescape;
 use std::collections::HashMap;
@@ -11,12 +12,13 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
-/// Ports probed on every host, with the service conventionally found there.
+/// Ports probed on every host, TCP except for NTP, with the service conventionally found there.
 pub const PORTS: &[(u16, &str)] = &[
     (21, "FTP"),
     (22, "SSH"),
     (23, "Telnet"),
     (80, "HTTP"),
+    (ntp::PORT, "NTP"),
     (443, "HTTPS"),
     (554, "RTSP"),
     (1319, "AMX ICSP"),
@@ -104,8 +106,30 @@ struct Answer {
     page_name: Option<String>,
 }
 
+/// The service conventionally found on a probed port.
+pub fn service_name(port: u16) -> &'static str {
+    let known = PORTS.iter().find(|(number, _)| *number == port);
+    known.map_or("", |(_, name)| name)
+}
+
+/// Asks for the time, twice as a datagram can get lost.
+fn probe_ntp(ip: Ipv4Addr) -> Option<Answer> {
+    let reply = (0..2).find_map(|_| ntp::ask(ip, CONNECT_TIMEOUT).ok())?;
+    let detail = match reply {
+        ntp::Reply::Answered(answer) => answer.source(),
+        ntp::Reply::Refused(code) => format!("Refuses to answer ({code})"),
+    };
+    Some(Answer {
+        detail,
+        page_name: None,
+    })
+}
+
 /// Connects to the port and, for text protocols, reads what identifies the service.
 fn probe(ip: Ipv4Addr, port: u16, name: &str) -> Option<Answer> {
+    if port == ntp::PORT {
+        return probe_ntp(ip);
+    }
     let mut stream =
         TcpStream::connect_timeout(&SocketAddr::from((ip, port)), CONNECT_TIMEOUT).ok()?;
     let _ = stream.set_read_timeout(Some(READ_TIMEOUT));

@@ -1,7 +1,7 @@
 //! A simple NTP server answering from this computer's clock, for devices on
 //! an isolated network that need the time.
 
-use super::{mode, now, MESSAGE, MODE_CLIENT, MODE_SERVER};
+use crate::protocols::ntp::{mode, now, MESSAGE, MODE_CLIENT, MODE_SERVER};
 use crate::tools::{udp, Runner, ToolConfig};
 use std::io;
 

@@ -1,17 +1,17 @@
 //! An NTP client: looks for servers on the networks of this computer, asks
 //! them and any others the user names, and compares their clocks with this one.
 
-use super::{mode, now, MESSAGE, MODE_CLIENT, MODE_SERVER, NTP_TO_UNIX};
 use crate::net::{self, NetInterface};
+use crate::protocols::ntp::{now, question, read, unix_millis, Answer, Reply};
 use crate::tools::{Ctx, Runner, ToolConfig};
+use crate::workers::names;
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-const VERSION: u8 = 4;
 /// Pause between two questions, so that answers are timed as they arrive.
 const PACE: Duration = Duration::from_millis(5);
 /// How often the networks are searched for servers.
@@ -53,6 +53,7 @@ pub fn client(config: &ToolConfig) -> io::Result<Runner> {
                     let _ = reply.send(rows.map_err(|e| e.to_string()));
                 }
             }
+            client.take_names();
             client.ask_next(&ctx);
             client.receive(&ctx);
         }
@@ -107,30 +108,28 @@ struct Client {
     /// When each address not answered yet was asked: the timestamp its answer must repeat.
     asked: BTreeMap<Ipv4Addr, u64>,
     servers: BTreeMap<Ipv4Addr, Server>,
+    /// Names looked up in the background.
+    names: (Sender<Name>, Receiver<Name>),
 }
+
+type Name = (Ipv4Addr, String);
 
 /// A server the user named or the search found.
 struct Server {
-    /// What the user typed; empty for one found by the search.
+    /// What the user typed or, for a bare address, what the server is called.
     name: String,
-    state: State,
+    /// What the server said last; nothing before its first reply.
+    reply: Option<Reply>,
     /// Questions asked since the last answer.
     unanswered: u32,
     next: Instant,
 }
 
-enum State {
-    Asking,
-    Answered(Answer),
-    /// The server's code for turning us away, such as `RATE`.
-    Refused(String),
-}
-
 impl Server {
-    fn new(name: &str) -> Self {
+    fn new() -> Self {
         Self {
-            name: name.to_string(),
-            state: State::Asking,
+            name: String::new(),
+            reply: None,
             unanswered: 0,
             next: Instant::now(),
         }
@@ -142,12 +141,12 @@ impl Server {
 
     /// The server at `address`, without the time once it has gone quiet.
     fn row(&self, address: Ipv4Addr, unix_ms: f64) -> Row<'_> {
-        let (status, refusal, answer) = match &self.state {
+        let (status, refusal, answer) = match &self.reply {
             _ if self.is_silent() => ("silent", None, None),
-            State::Asking => ("asking", None, None),
-            State::Refused(code) => ("refused", Some(code.as_str()), None),
-            State::Answered(a) if a.synchronized => ("ok", None, Some(a)),
-            State::Answered(a) => ("unsynchronized", None, Some(a)),
+            None => ("asking", None, None),
+            Some(Reply::Refused(code)) => ("refused", Some(code.as_str()), None),
+            Some(Reply::Answered(a)) if a.synchronized => ("ok", None, Some(a)),
+            Some(Reply::Answered(a)) => ("unsynchronized", None, Some(a)),
         };
         Row {
             address,
@@ -184,6 +183,7 @@ impl Client {
             queue: VecDeque::new(),
             asked: BTreeMap::new(),
             servers: BTreeMap::new(),
+            names: mpsc::channel(),
         }
     }
 
@@ -203,11 +203,32 @@ impl Client {
         self.networks = networks;
     }
 
-    /// Adds the servers behind a name the user typed.
+    /// Adds the servers behind a name or address the user typed.
     fn add(&mut self, name: &str, addresses: &[Ipv4Addr]) {
         for &ip in addresses {
-            let server = self.servers.entry(ip).or_insert_with(|| Server::new(name));
-            server.name = name.to_string();
+            let server = self.servers.entry(ip).or_insert_with(Server::new);
+            if name.parse::<Ipv4Addr>().is_err() {
+                server.name = name.to_string();
+            }
+        }
+    }
+
+    /// Finds out in the background what the server at `ip` is called.
+    fn look_up_name(&self, ip: Ipv4Addr) {
+        let networks = self.networks.clone();
+        let names = self.names.0.clone();
+        // Without a thread to spare the server just stays nameless.
+        let _ = std::thread::Builder::new().spawn(move || {
+            let _ = names.send((ip, names::look_up(ip, &networks)));
+        });
+    }
+
+    /// Takes in the names found since; one the user typed stays.
+    fn take_names(&mut self) {
+        for (ip, name) in self.names.1.try_iter() {
+            if let Some(server) = self.servers.get_mut(&ip).filter(|s| s.name.is_empty()) {
+                server.name = name;
+            }
         }
     }
 
@@ -249,31 +270,33 @@ impl Client {
         let Some(&sent) = self.asked.get(&ip).filter(|_| peer.port() == self.port) else {
             return;
         };
-        let Some(state) = read(&buf[..n], sent, received) else {
+        let Some(reply) = read(&buf[..n], sent, received) else {
             return;
         };
         self.asked.remove(&ip);
         let refresh = self.refresh(ip);
         let is_new = !self.servers.contains_key(&ip);
-        let server = self.servers.entry(ip).or_insert_with(|| Server::new(""));
+        let server = self.servers.entry(ip).or_insert_with(Server::new);
         // The first answer may have waited for address resolution: measure again.
-        let first = matches!(server.state, State::Asking);
+        let first = server.reply.is_none();
         server.unanswered = 0;
         server.next = Instant::now()
-            + match state {
-                State::Refused(_) => REFUSED_PAUSE,
+            + match reply {
+                Reply::Refused(_) => REFUSED_PAUSE,
                 _ if first => RETRY,
                 _ => refresh,
             };
-        server.state = state;
         if is_new {
             ctx.info_at(&ip, "NTP server found");
         }
         ctx.peer_seen(&peer.into());
-        match &server.state {
-            State::Answered(answer) => ctx.decoded(&ip, answer.describe()),
-            State::Refused(code) => ctx.error_at(&ip, format!("Refuses to answer ({code})")),
-            State::Asking => {}
+        match &reply {
+            Reply::Answered(answer) => ctx.decoded(&ip, describe(answer)),
+            Reply::Refused(code) => ctx.error_at(&ip, format!("Refuses to answer ({code})")),
+        }
+        server.reply = Some(reply);
+        if first && server.name.is_empty() {
+            self.look_up_name(ip);
         }
     }
 
@@ -287,7 +310,7 @@ impl Client {
 
     /// The servers for the interface.
     fn rows(&self) -> Vec<Row<'_>> {
-        let unix_ms = to_millis(now().wrapping_sub(NTP_TO_UNIX << 32) as i64);
+        let unix_ms = unix_millis(now());
         self.servers
             .iter()
             .map(|(&ip, server)| server.row(ip, unix_ms))
@@ -295,137 +318,19 @@ impl Client {
     }
 }
 
-/// What a server said about its clock.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Answer {
-    /// How far the server's clock is ahead of this computer's, in milliseconds.
-    offset: f64,
-    /// Time the question and the answer spent on the network, in milliseconds.
-    round_trip: f64,
-    stratum: u8,
-    /// What the server takes its time from: a kind of clock, or another server.
-    reference: String,
-    synchronized: bool,
-}
-
-impl Answer {
-    fn describe(&self) -> String {
-        format!(
-            "Clock {:+.3} ms from this computer's, round trip {:.3} ms, stratum {}{}{}",
-            self.offset,
-            self.round_trip,
-            self.stratum,
-            if self.reference.is_empty() {
-                ""
-            } else {
-                ", reference "
-            },
-            self.reference,
-        ) + if self.synchronized {
-            ""
-        } else {
-            " (not synchronized)"
-        }
-    }
-}
-
-/// A question carrying the time it is sent, which the answer repeats.
-fn question(sent: u64) -> [u8; MESSAGE] {
-    let mut message = [0u8; MESSAGE];
-    message[0] = (VERSION << 3) | MODE_CLIENT;
-    message[40..48].copy_from_slice(&sent.to_be_bytes());
-    message
-}
-
-/// Reads the answer to the question of `sent`; nothing for any other message.
-fn read(message: &[u8], sent: u64, received: u64) -> Option<State> {
-    let timestamp = |at: usize| {
-        let bytes = message.get(at..at + 8)?;
-        Some(u64::from_be_bytes(bytes.try_into().ok()?))
-    };
-    let (origin, arrived, answered) = (timestamp(24)?, timestamp(32)?, timestamp(40)?);
-    if mode(message[0]) != MODE_SERVER || origin != sent {
-        return None;
-    }
-    let stratum = message[1];
-    let source = [message[12], message[13], message[14], message[15]];
-    let reference = match stratum {
-        // Primary servers name their clock (GPS, PPS), the others their server.
-        0 | 1 => clock_name(&source),
-        _ => Ipv4Addr::from(source).to_string(),
-    };
-    if stratum == 0 && matches!(reference.as_str(), "RATE" | "DENY" | "RSTR") {
-        return Some(State::Refused(reference));
-    }
-    if answered == 0 {
-        return None;
-    }
-    // Differences are signed and wrap, so they hold across the 2036 era change.
-    let there = to_millis(arrived.wrapping_sub(sent) as i64);
-    let back = to_millis(answered.wrapping_sub(received) as i64);
-    Some(State::Answered(Answer {
-        offset: (there + back) / 2.0,
-        round_trip: (there - back).max(0.0),
-        stratum,
-        reference,
-        // Leap indicator 3 is the alarm condition: the clock is not set.
-        synchronized: message[0] >> 6 != 3 && (1..16).contains(&stratum),
-    }))
-}
-
-/// The printable part of a four-letter clock name.
-fn clock_name(source: &[u8]) -> String {
-    let letters = source.iter().map(|&b| char::from(b));
-    letters.filter(char::is_ascii_graphic).collect()
-}
-
-/// A difference between NTP timestamps in milliseconds.
-fn to_millis(difference: i64) -> f64 {
-    difference as f64 * 1000.0 / (1u64 << 32) as f64
+/// The log line of an answer.
+fn describe(answer: &Answer) -> String {
+    format!(
+        "Clock {:+.3} ms from this computer's, round trip {:.3} ms. {}",
+        answer.offset,
+        answer.round_trip,
+        answer.source()
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const SECOND: u64 = 1 << 32;
-
-    /// An answer to the question of `sent` with the given times and source.
-    fn answer(stratum: u8, source: &[u8; 4], sent: u64, arrived: u64, answered: u64) -> Vec<u8> {
-        let mut message = vec![0u8; MESSAGE];
-        message[0] = (VERSION << 3) | MODE_SERVER;
-        message[1] = stratum;
-        message[12..16].copy_from_slice(source);
-        message[24..32].copy_from_slice(&sent.to_be_bytes());
-        message[32..40].copy_from_slice(&arrived.to_be_bytes());
-        message[40..48].copy_from_slice(&answered.to_be_bytes());
-        message
-    }
-
-    #[test]
-    fn measures_offset_and_round_trip() {
-        // One second each way and two at the server, whose clock is 10 s ahead.
-        let sent = u64::MAX - SECOND; // The era ends in between.
-        let at = |seconds: u64| sent.wrapping_add(seconds * SECOND);
-        let message = answer(1, b"GPS\0", sent, at(11), at(13));
-        let Some(State::Answered(a)) = read(&message, sent, at(4)) else {
-            panic!("not an answer");
-        };
-        assert!((a.offset - 10_000.0).abs() < 0.001, "{a:?}");
-        assert!((a.round_trip - 2_000.0).abs() < 0.001, "{a:?}");
-        assert_eq!((a.reference.as_str(), a.synchronized), ("GPS", true));
-        // An answer to another question is none.
-        assert!(read(&message, sent + 1, at(4)).is_none());
-        assert!(read(&message[..40], sent, at(4)).is_none());
-    }
-
-    #[test]
-    fn tells_refusals_from_unset_clocks() {
-        let state = |source| read(&answer(0, source, 5, 6, 7), 5, 8);
-        assert!(matches!(state(b"RATE"), Some(State::Refused(code)) if code == "RATE"));
-        assert!(matches!(state(b"INIT"), Some(State::Answered(a)) if !a.synchronized));
-    }
 
     #[test]
     fn splits_server_lists() {
