@@ -24,11 +24,15 @@ pub fn check(address: &Address, monitor: &mut Monitor) -> io::Result<()> {
     {
         return Err(invalid("AvaScan can only call an SRT listener"));
     }
+    let stream_id = match address.stream_key.as_str() {
+        "" => address.parameter("streamid").unwrap_or_default(),
+        id => id.to_string(),
+    };
     let caller = Caller {
         socket: rand::random::<u32>() >> 2 | 1,
         sequence: rand::random::<u32>() >> 1,
         latency: LATENCY_MS,
-        stream_id: address.parameter("streamid").unwrap_or_default(),
+        stream_id,
     };
     let socket = UdpSocket::bind("0.0.0.0:0")?;
     socket.connect(address.resolve(0)?)?;

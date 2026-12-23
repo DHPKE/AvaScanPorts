@@ -12,7 +12,7 @@ const MAX_LOG = 5000;
 
 /** Checks a stream: plays it without showing it. */
 const streamCheck = (protocol, address, note, login) => ({
-  title: `${protocol} Check`, setting: "address", address, login,
+  title: `${protocol} Check`, protocol, setting: "address", address, login,
   hint: `Plays a stream without showing it, and logs its tracks, bit rate and lost packets until stopped. ${note}`,
 });
 const LOGIN = ["username", "password"];
@@ -60,14 +60,15 @@ export const TOOLS = {
     hint: "Controls projectors and displays that speak PJLink. Leave the password empty unless the projector asks for one.",
   },
   "rtsp-client": streamCheck("RTSP", "rtsp://192.168.1.50/stream1", "The login is optional.", LOGIN),
-  "rtmp-client": streamCheck("RTMP", "rtmp://192.168.1.50/live/stream1", "A key can follow the name, as in stream1?key=…"),
+  "rtmp-client": streamCheck("RTMP", "rtmp://192.168.1.50/live", "Takes the address of the server and the stream key apart, or both in one address with the key left empty. The key is not stored.", ["streamKey"]),
   "hls-client": streamCheck("HLS", "http://192.168.1.50/stream1/index.m3u8", "Takes the address of the playlist. The login is optional.", LOGIN),
-  "srt-client": streamCheck("SRT", "srt://192.168.1.50:8890?streamid=read:stream1", "Calls a listener; the stream ID is optional, and encrypted streams cannot be checked."),
+  "srt-client": streamCheck("SRT", "srt://192.168.1.50:8890", "Calls a listener; the stream ID is optional, and encrypted streams cannot be checked.", ["streamId"]),
   "webrtc-client": {
     ...streamCheck("WebRTC", "http://192.168.1.50:8889/stream1/whep", "", LOGIN),
     hint: "Asks a WHEP server for a stream, and logs its tracks and whether the path of the media is open. The media itself is encrypted for a player and not checked. The login is optional.",
   },
   "mpeg-ts-client": streamCheck("MPEG-TS", "udp://239.1.1.1:5000", "Joins a multicast group, or receives what is sent to this computer (udp://@:5000). Use rtp:// or udp://; both take streams with and without RTP."),
+  "omt-client": streamCheck("OMT", "omt://192.168.1.50:6400", "Takes the IP address and port listed under Streams; the first source of a computer uses port 6400."),
   "rtsp-server": testImage("RTSP", 8554, "Open rtsp://<this computer>:<port>/test in a player such as VLC."),
   "rtmp-server": testImage("RTMP", 1935, "Open rtmp://<this computer>:<port>/live/test in a player such as VLC. Players connect here; it does not publish to other servers."),
   "hls-server": testImage("HLS", 8888, "Open http://<this computer>:<port>/test.m3u8 in Safari or a player such as VLC."),
@@ -104,12 +105,21 @@ const PANELS = {
 const LOGIN_FIELDS = {
   username: (value) => `<label>User <input id="tool-username" class="text-field" value="${value}" spellcheck="false" autocomplete="off"></label>`,
   password: () => `<label>Password <input id="tool-password" class="text-field" type="password" autocomplete="off"></label>`,
+  streamKey: () => `<label>Stream Key <input id="tool-stream-key" class="text-field" type="password" autocomplete="off"></label>`,
+  streamId: () => `<label>Stream ID <input id="tool-stream-key" class="text-field" placeholder="Optional: read:stream1" spellcheck="false" autocomplete="off"></label>`,
 };
+
+/** The protocols a stream can be checked for, as the choice in front of the address. */
+function protocolChoice(kind) {
+  const checks = Object.entries(TOOLS).filter(([, tool]) => tool.protocol);
+  const options = checks.map(([id, { protocol }]) => `<option value="${id}"${id === kind ? " selected" : ""}>${protocol}</option>`);
+  return `<label>Protocol <select data-choice="protocol" class="text-field">${options.join("")}</select></label>`;
+}
 
 const DIRECTIONS = { in: "Received", out: "Sent", info: "Note", error: "Error" };
 const ENDINGS = { lf: "\n", crlf: "\r\n", cr: "\r" };
 
-let env; // { invoke, attempt, save, view, deviceName }
+let env; // { invoke, attempt, save, view, deviceName, openCheck }
 let log = [];
 /** What was typed on each page and not started yet: kind -> { field id: value }. Never passwords. */
 const drafts = new Map();
@@ -139,8 +149,8 @@ function settings(kind) {
   return { port: TOOLS[kind].port, host: TOOLS[kind].host ?? "", folder: "", username: "", ...saved };
 }
 
-/** Keeps the settings for next time, except the password, also when it is part of an address. */
-function saveSettings(kind, { password, ...values }) {
+/** Keeps the settings for next time, except the password, also when it is part of an address, and the stream key. */
+function saveSettings(kind, { password, streamKey, ...values }) {
   const host = values.host.replace(/(:\/\/[^/@:]*):[^/@]*@/, "$1@");
   localStorage.setItem(`avascan.tool.${kind}`, JSON.stringify({ ...values, host }));
 }
@@ -186,6 +196,7 @@ export function renderTool(kind) {
   const form = FORMS[kind];
   env.view.innerHTML = `<div class="tool" data-kind="${kind}">
     <div class="tool-bar">
+      ${tool.protocol ? protocolChoice(kind) : ""}
       ${tool.port ? `<label>Port <input id="tool-port" class="text-field narrow" type="number" min="1" max="65535" value="${s.port}"></label>` : ""}
       ${setting}
       ${login}
@@ -268,6 +279,7 @@ function wire(kind) {
     folder: $("tool-folder")?.value.trim() ?? "",
     username: $("tool-username")?.value.trim() ?? "",
     password: $("tool-password")?.value ?? "",
+    streamKey: $("tool-stream-key")?.value.trim() ?? "",
   });
 
   const update = async () => {
@@ -286,6 +298,11 @@ function wire(kind) {
       await update();
     }),
   );
+
+  env.view.querySelector("[data-choice=protocol]")?.addEventListener("change", (e) => {
+    env.openCheck(e.target.value);
+    env.view.querySelector("[data-choice=protocol]").focus();
+  });
 
   $("tool-choose")?.addEventListener("click", () =>
     env.attempt(async () => {

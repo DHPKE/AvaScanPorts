@@ -374,7 +374,7 @@ impl Inventory {
             Table::new("hosts", "Devices", s.hosts.iter(), now),
             Table::new("services", "Services & Ports", s.services.iter(), now),
             Table::new("ndi", "NDI", video("NDI"), now),
-            Table::new("omt", "OMT", video("OMT"), now),
+            Table::new("stream-omt", "OMT Sources", video("OMT"), now),
             Table::new("dante", "Dante", s.dante.iter(), now),
             Table::new("nmos", "NMOS", s.nmos.iter(), now),
             Table::new("streams", "AES67 / SAP", s.streams.iter(), now),

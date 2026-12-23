@@ -76,6 +76,7 @@ pub enum Kind {
     SrtClient,
     WebrtcClient,
     MpegTsClient,
+    OmtClient,
     RtspServer,
     RtmpServer,
     HlsServer,
@@ -115,6 +116,9 @@ pub struct ToolConfig {
     /// Password for the MQTT, HTTP, PJLink and stream clients; never sent back to the interface.
     #[serde(default, skip_serializing)]
     pub password: String,
+    /// Stream key for the RTMP client and stream ID for the SRT client; never sent back either.
+    #[serde(default, skip_serializing)]
+    pub stream_key: String,
 }
 
 #[cfg(test)]
@@ -127,6 +131,7 @@ impl ToolConfig {
             folder: String::new(),
             username: String::new(),
             password: String::new(),
+            stream_key: String::new(),
         }
     }
 }
@@ -379,7 +384,8 @@ fn open(config: &ToolConfig) -> io::Result<Runner> {
         | Kind::HlsClient
         | Kind::SrtClient
         | Kind::WebrtcClient
-        | Kind::MpegTsClient => stream::client(config),
+        | Kind::MpegTsClient
+        | Kind::OmtClient => stream::client(config),
         Kind::RtspServer => test_image::rtsp::server(config),
         Kind::RtmpServer => test_image::rtmp::server(config),
         Kind::HlsServer => test_image::hls::server(config),

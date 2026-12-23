@@ -15,6 +15,7 @@ pub mod media;
 pub mod mpegts;
 pub mod netbios;
 pub mod ntp;
+pub mod omt;
 pub mod osc;
 pub mod psn;
 pub mod ptp;
