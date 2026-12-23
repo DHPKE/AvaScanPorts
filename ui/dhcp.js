@@ -22,11 +22,13 @@ const ui = {
 const MAX_LEASE_MINUTES = 60 * 24 * 365;
 
 let env; // { invoke, attempt, snapshot, interfaces, refresh }
+let filledIp = ""; // the interface address last put into the server field
 let poolTyped = false; // a pool the user typed is never replaced by a suggestion
 
 const ipToInt = (ip) => ip.split(".").reduce((n, o) => n * 256 + Number(o), 0);
 const intToIp = (n) => [24, 16, 8, 0].map((s) => Math.floor(n / 2 ** s) % 256).join(".");
 const running = () => env.snapshot()?.dhcp;
+const chosenInterface = () => env.interfaces().find((i) => i.name === ui.iface.value);
 
 /** First and last address of the server's subnet. */
 function subnet() {
@@ -45,12 +47,23 @@ function suggestPool() {
 }
 
 function fillFromInterface() {
-  const iface = env.interfaces().find((i) => i.name === ui.iface.value);
-  if (!iface) return;
-  ui.server.value = iface.ipv4;
-  ui.prefix.value = String(Math.min(Math.max(iface.prefix, 8), 30));
   poolTyped = false;
+  fillAddress();
+}
+
+/** Puts the address and subnet of the chosen interface into the form. */
+function fillAddress() {
+  const iface = chosenInterface();
+  if (!iface) return;
+  ui.server.value = filledIp = iface.ipv4;
+  ui.prefix.value = String(Math.min(Math.max(iface.prefix, 8), 30));
   suggestPool();
+}
+
+/** Follows the interface to a new address, unless the user typed another one. */
+function followInterface() {
+  const iface = chosenInterface();
+  if (iface && filledIp && ui.server.value === filledIp && iface.ipv4 !== filledIp) fillAddress();
 }
 
 /** What is wrong with a field, or nothing. */
@@ -160,6 +173,7 @@ export function updateDhcp() {
   ui.toggle.classList.toggle("primary", !config);
   ui.toggle.classList.toggle("destructive", !!config);
   if (config) ui.warning.hidden = true;
+  else followInterface();
   for (const field of ui.page.querySelectorAll(".form-grid :is(input, select)")) field.disabled = !!config;
   ui.status.textContent = config ? `Serving ${config.poolStart} – ${config.poolEnd} on ${config.interface}` : "Stopped";
 }
