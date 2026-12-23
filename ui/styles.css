@@ -121,7 +121,7 @@ button, input, select { font: inherit; color: inherit; }
   width: 100%;
   min-height: 24px;
   margin: 10px 0 2px;
-  padding: 4px 8px 4px 2px;
+  padding: 3px 8px 3px 2px;
   border: 0;
   border-radius: 6px;
   background: none;
@@ -154,7 +154,7 @@ button, input, select { font: inherit; color: inherit; }
 .source-item .symbol { color: var(--blue-text); }
 .source-item:hover { background: var(--fill-hover); }
 .source-item[aria-current] { background: var(--fill); }
-.source-item .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source-list .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .source-item.unseen { color: var(--label-secondary); }
 .source-item.unseen .symbol { color: inherit; }
 

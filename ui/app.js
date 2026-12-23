@@ -1,7 +1,7 @@
 // AvaScan front end: polls the Rust engine for snapshots and renders them.
 
 import { EMPTY_HINTS, KEYWORDS, SECTIONS, ICONS, VENDOR_ICONS, cell } from "./sections.js";
-import { copyText, escapeHtml, patch } from "./dom.js";
+import { copyText, count, escapeHtml, patch } from "./dom.js";
 import { describeRows, drawTable, linesOf, matchingRows, revealLine, toCsv } from "./table.js";
 import { deviceOf, drawInspector, rowText } from "./inspector.js";
 import { captureProblem, drawOverview, problems } from "./overview.js";
@@ -122,11 +122,20 @@ function visibleGroups() {
     .filter((g) => g.items.length);
 }
 
+/** Whether a section is a server or client that runs. */
+const isOn = (id) => (toolKind(id) ? isRunning(toolKind(id)) : id === "dhcp-server" && !!state.snapshot?.dhcp);
+
+/** The badge of a collapsed group: what it found, or how many of its tools run. */
+function groupBadge({ counts, tools, items }) {
+  const found = counts ? (tableById(counts.table)?.rows.length ?? 0) : items.filter((s) => (tools ? isOn(s.id) : tableById(s.id)?.rows.length)).length;
+  if (!found) return "";
+  const meaning = counts ? `${count(found, counts.noun)} found` : tools ? `${found} running` : `${count(found, "entry", "entries")} with results`;
+  return `<span class="badge${tools ? " running" : ""}" title="${meaning}" aria-label="${meaning}">${found}</span>`;
+}
+
 /** The badge of a section: how many rows, how many problems, or that it runs. */
 function badge(id) {
-  const kind = toolKind(id);
-  const on = kind ? isRunning(kind) : id === "dhcp-server" && state.snapshot?.dhcp;
-  if (on) return `<span class="badge running">On</span>`;
+  if (isOn(id)) return `<span class="badge running">On</span>`;
   if (id === ANALYZER) return state.snapshot?.scanning ? `<span class="badge running">Rec</span>` : "";
   const table = tableById(id);
   if (id === "issues") {
@@ -145,7 +154,8 @@ function renderNav() {
       ${ICONS[s.icon ?? s.id]}<span class="name">${escapeHtml(s.title)}</span>${badge(s.id)}
     </button>`;
   };
-  const groupHtml = ({ group, items }) => {
+  const groupHtml = (g) => {
+    const { group, items } = g;
     if (!group) return items.map(itemHtml).join("");
     const open = searching || !state.collapsed.has(group);
     const unseen = searching ? [] : items.filter((s) => isUnseen(s.id) && s.id !== state.section);
@@ -155,7 +165,7 @@ function renderNav() {
       : "";
     const list = items.filter((s) => !unseen.includes(s)).map(itemHtml).join("");
     return `<button class="source-group" data-key="group-${escapeHtml(group)}" data-group="${escapeHtml(group)}" aria-expanded="${open}">
-        ${ICONS.chevron}<span>${escapeHtml(group)}</span>
+        ${ICONS.chevron}<span class="name">${escapeHtml(group)}</span>${open ? "" : groupBadge(g)}
       </button>
       <div class="source-items" data-key="items-${escapeHtml(group)}"${open ? "" : " hidden"}>${list}${more}</div>`;
   };
