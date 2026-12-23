@@ -309,7 +309,7 @@ button, input, select { font: inherit; color: inherit; }
   text-align: center;
 }
 .empty .symbol { width: 40px; height: 40px; stroke-width: 1.2; color: var(--mark); }
-.empty p { margin: 0 0 8px; }
+.empty p { max-width: 460px; margin: 0 0 8px; }
 .empty h2 { margin: 6px 0 0; font-size: 15px; font-weight: 600; color: var(--label); }
 
 /* Overview */

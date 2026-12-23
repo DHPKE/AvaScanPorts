@@ -1,6 +1,6 @@
 // AvaScan front end: polls the Rust engine for snapshots and renders them.
 
-import { SECTIONS, ICONS, VENDOR_ICONS, cell } from "./sections.js";
+import { EMPTY_HINTS, KEYWORDS, SECTIONS, ICONS, VENDOR_ICONS, cell } from "./sections.js";
 import { copyText, escapeHtml, patch } from "./dom.js";
 import { describeRows, drawTable, linesOf, matchingRows, revealLine, toCsv } from "./table.js";
 import { deviceOf, drawInspector, rowText } from "./inspector.js";
@@ -112,13 +112,13 @@ function navGroups() {
   });
 }
 
-/** Sidebar groups narrowed to the items matching the search field (by item or group name). */
+/** Sidebar groups narrowed to the items matching the search field (by item, group or keyword). */
 function visibleGroups() {
   const query = ui.navSearch.value.trim().toLowerCase();
   if (!query) return navGroups();
   const matches = (text) => text?.toLowerCase().includes(query);
   return navGroups()
-    .map((g) => (matches(g.group) ? g : { ...g, items: g.items.filter((s) => matches(s.title)) }))
+    .map((g) => (matches(g.group) ? g : { ...g, items: g.items.filter((s) => matches(s.title) || matches(KEYWORDS[s.id])) }))
     .filter((g) => g.items.length);
 }
 
@@ -259,7 +259,7 @@ function renderTablePage(table) {
   if (!table) return setTitle(title);
   const { rows, lines } = currentLines(table);
   setTitle(title, describeRows(table, rows));
-  if (!table.rows.length) return patch(ui.view, emptyState(`No ${table.title}`, scanHint()));
+  if (!table.rows.length) return patch(ui.view, emptyState(`No ${table.title}`, EMPTY_HINTS[table.id] ?? scanHint()));
   if (!rows.length) {
     const clear = `<button class="button" data-action="clear-filter">Clear Filter</button>`;
     return patch(ui.view, emptyState(`Nothing matches “${ui.filter.value.trim()}”`, `${describeRows(table, rows)} in ${title}.`, clear));
