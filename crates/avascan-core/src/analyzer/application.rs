@@ -418,7 +418,7 @@ pub fn srt_packet(d: &mut Dissection, p: &[u8], start: usize) {
                 .field("Next sequence number", next);
             d.info(format!("Everything before {next} has arrived"));
         }
-        srt::Packet::LossReport => {
+        srt::Packet::LossReport(_) => {
             layer.field("Packet", "Loss report");
             d.info("Loss report");
             d.problem("SRT receiver misses packets");

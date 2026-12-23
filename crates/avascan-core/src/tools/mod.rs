@@ -19,6 +19,7 @@ mod snmp_traps;
 mod stream;
 mod syslog;
 mod tcp;
+mod test_image;
 mod tftp;
 mod udp;
 mod websocket;
@@ -69,7 +70,18 @@ pub enum Kind {
     MqttClient,
     HttpClient,
     PjlinkClient,
-    StreamClient,
+    RtspClient,
+    RtmpClient,
+    HlsClient,
+    SrtClient,
+    WebrtcClient,
+    MpegTsClient,
+    RtspServer,
+    RtmpServer,
+    HlsServer,
+    SrtServer,
+    WebrtcServer,
+    MpegTsServer,
     ModbusServer,
     ModbusClient,
     OpcuaServer,
@@ -90,8 +102,8 @@ pub struct ToolConfig {
     pub kind: Kind,
     pub port: u16,
     /// Remote host for clients (a WebSocket client may add a path: `host/path`);
-    /// the full address for the stream client, which leaves `port` at 0; any
-    /// number of servers, or none, for the NTP client.
+    /// the full address for the stream clients and the MPEG-TS test image, which
+    /// leave `port` at 0; any number of servers, or none, for the NTP client.
     #[serde(default)]
     pub host: String,
     /// Folder served by the HTTP and TFTP servers.
@@ -362,7 +374,18 @@ fn open(config: &ToolConfig) -> io::Result<Runner> {
         Kind::HttpServer => http_server::server(config),
         Kind::HttpClient => http_client::client(config),
         Kind::PjlinkClient => pjlink::client(config),
-        Kind::StreamClient => stream::client(config),
+        Kind::RtspClient
+        | Kind::RtmpClient
+        | Kind::HlsClient
+        | Kind::SrtClient
+        | Kind::WebrtcClient
+        | Kind::MpegTsClient => stream::client(config),
+        Kind::RtspServer => test_image::rtsp::server(config),
+        Kind::RtmpServer => test_image::rtmp::server(config),
+        Kind::HlsServer => test_image::hls::server(config),
+        Kind::SrtServer => test_image::srt::server(config),
+        Kind::WebrtcServer => test_image::webrtc::server(config),
+        Kind::MpegTsServer => test_image::mpegts::sender(config),
         Kind::Iperf3Server => iperf::server(config),
         Kind::Iperf3Client => iperf::client(config),
         Kind::Osc => osc::endpoint(config),
@@ -400,7 +423,7 @@ fn parse_hex(text: &str) -> Result<Vec<u8>, String> {
         .filter(|c| !c.is_whitespace() && !matches!(c, ':' | '-' | ','))
         .collect();
     let digits = digits.strip_prefix("0x").unwrap_or(&digits);
-    if digits.len() % 2 != 0 {
+    if !digits.len().is_multiple_of(2) {
         return Err("Hex data needs two digits per byte".into());
     }
     (0..digits.len())

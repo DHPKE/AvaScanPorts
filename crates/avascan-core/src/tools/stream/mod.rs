@@ -1,13 +1,14 @@
-//! Checks a live stream (RTSP, RTMP, HLS, SRT or WebRTC) by playing it
+//! Checks a live stream (RTSP, RTMP, HLS, SRT, WebRTC or MPEG-TS) by playing it
 //! without showing it: which tracks it has, its bit rate, and what gets lost.
 
 mod hls;
+mod mpegts;
 mod rtmp;
 mod rtsp;
 mod srt;
 mod webrtc;
 
-use super::{udp, Ctx, Runner, ToolConfig};
+use super::{udp, Ctx, Kind, Runner, ToolConfig};
 use crate::protocols::live;
 use crate::util::bitrate;
 use percent_encoding::percent_decode_str;
@@ -21,7 +22,7 @@ use ureq::tls::TlsConfig;
 use url::Url;
 
 /// Longest wait for an answer, and for media while a stream plays.
-const TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const TIMEOUT: Duration = Duration::from_secs(10);
 /// How often a blocked read looks whether the check was stopped.
 const POLL: Duration = Duration::from_millis(200);
 const REPORT_INTERVAL: Duration = Duration::from_secs(5);
@@ -30,11 +31,28 @@ const RETRY: Duration = Duration::from_secs(5);
 
 type Check = fn(&Address, &mut Monitor) -> io::Result<()>;
 
+/// How a tool checks streams, the schemes of their addresses, and an example.
+fn check_of(kind: Kind) -> (Check, &'static [&'static str], &'static str) {
+    const WEB: &[&str] = &["http", "https"];
+    match kind {
+        Kind::RtmpClient => (rtmp::check, &["rtmp"], "rtmp://192.168.1.50/live/stream1"),
+        Kind::HlsClient => (hls::check, WEB, "http://192.168.1.50/stream1/index.m3u8"),
+        Kind::SrtClient => (srt::check, &["srt"], "srt://192.168.1.50:8890"),
+        Kind::WebrtcClient => (webrtc::check, WEB, "http://192.168.1.50:8889/stream1/whep"),
+        Kind::MpegTsClient => (mpegts::check, TRANSPORT_STREAM, "udp://239.1.1.1:5000"),
+        _ => (rtsp::check, &["rtsp"], "rtsp://192.168.1.50/stream1"),
+    }
+}
+const TRANSPORT_STREAM: &[&str] = &["udp", "rtp"];
+
 /// Starts to check the stream whose address is the tool's `host`, and keeps
 /// at it until stopped: a stream that fails is tried again.
 pub fn client(config: &ToolConfig) -> io::Result<Runner> {
-    let address = Address::parse(&config.host, &config.username, &config.password)?;
-    let check = address.check()?;
+    let (check, schemes, example) = check_of(config.kind);
+    let address = Address::parse(&config.host, &config.username, &config.password)
+        .ok()
+        .filter(|address| schemes.contains(&address.url.scheme()))
+        .ok_or_else(|| invalid(format!("Enter the full address, such as {example}")))?;
     Ok(Box::new(move |ctx| {
         let shown = live::public_url(address.url.as_str());
         let mut said = BTreeSet::new();
@@ -60,6 +78,19 @@ pub fn client(config: &ToolConfig) -> io::Result<Runner> {
     }))
 }
 
+/// Where to send an MPEG transport stream, and whether in RTP.
+pub(super) fn transport_stream_address(text: &str) -> io::Result<(SocketAddr, bool)> {
+    let address = Address::parse(text, "", "").ok();
+    let address = address
+        .filter(|a| TRANSPORT_STREAM.contains(&a.url.scheme()) && a.url.port().is_some())
+        .ok_or_else(|| {
+            invalid(
+                "Enter where to send it, such as udp://239.1.1.1:5000 or rtp://192.168.1.50:5000",
+            )
+        })?;
+    Ok((address.resolve(0)?, address.url.scheme() == "rtp"))
+}
+
 /// Where a stream is and how to log in there.
 struct Address {
     url: Url,
@@ -70,7 +101,10 @@ struct Address {
 impl Address {
     /// The login fields win over a login inside the address.
     fn parse(text: &str, username: &str, password: &str) -> io::Result<Self> {
-        let mut url = Url::parse(text.trim()).map_err(|_| {
+        // Players write udp://@group:port, and udp://@:port for this computer.
+        let text = text.trim().replacen("://@", "://", 1);
+        let text = text.replacen("://:", "://0.0.0.0:", 1);
+        let mut url = Url::parse(&text).map_err(|_| {
             invalid("Enter the full address of a stream, such as rtsp://192.168.1.50/stream1")
         })?;
         if url.host_str().is_none_or(str::is_empty) {
@@ -95,27 +129,6 @@ impl Address {
         })
     }
 
-    fn check(&self) -> io::Result<Check> {
-        let path = self.url.path().trim_end_matches('/');
-        Ok(match self.url.scheme() {
-            "rtsp" => rtsp::check,
-            "rtmp" => rtmp::check,
-            "srt" => srt::check,
-            "http" | "https" if path.ends_with("/whep") => webrtc::check,
-            "http" | "https" if path.ends_with(".m3u8") => hls::check,
-            "http" | "https" => {
-                return Err(invalid(
-                    "Web addresses must end with .m3u8 (HLS) or /whep (WebRTC)",
-                ))
-            }
-            other => {
-                return Err(invalid(format!(
-                    "Cannot check {other} addresses: use rtsp, rtmp, srt, http or https"
-                )))
-            }
-        })
-    }
-
     fn resolve(&self, default_port: u16) -> io::Result<SocketAddr> {
         let host = self.url.host_str().unwrap_or_default();
         udp::resolve(host, self.url.port().unwrap_or(default_port))
@@ -137,7 +150,7 @@ fn invalid(what: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, what.into())
 }
 
-fn failed(what: impl Into<String>) -> io::Error {
+pub(super) fn failed(what: impl Into<String>) -> io::Error {
     io::Error::other(what.into())
 }
 
@@ -243,21 +256,24 @@ impl<'a> Monitor<'a> {
 
 /// A TCP connection whose reads end when the check is stopped or the other
 /// side stays silent for too long.
-struct Connection<'a> {
+pub(super) struct Connection<'a> {
     stream: TcpStream,
     ctx: &'a Ctx,
 }
 
 impl<'a> Connection<'a> {
     fn open(peer: &SocketAddr, ctx: &'a Ctx) -> io::Result<Self> {
-        let stream = TcpStream::connect_timeout(peer, TIMEOUT)?;
+        Self::new(TcpStream::connect_timeout(peer, TIMEOUT)?, ctx)
+    }
+
+    pub(super) fn new(stream: TcpStream, ctx: &'a Ctx) -> io::Result<Self> {
         stream.set_read_timeout(Some(POLL))?;
         stream.set_write_timeout(Some(TIMEOUT))?;
         Ok(Self { stream, ctx })
     }
 
     /// The same connection, to write to while the first is read from.
-    fn writer(&self) -> io::Result<TcpStream> {
+    pub(super) fn writer(&self) -> io::Result<TcpStream> {
         self.stream.try_clone()
     }
 }
@@ -268,7 +284,10 @@ impl Read for Connection<'_> {
         loop {
             match self.stream.read(buf) {
                 Ok(0) if !buf.is_empty() => {
-                    return Err(failed("The server closed the connection"));
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "The server closed the connection",
+                    ));
                 }
                 Err(e) if is_timeout(&e) => {
                     if !self.ctx.running() {
@@ -294,7 +313,7 @@ impl Write for Connection<'_> {
     }
 }
 
-fn is_timeout(error: &io::Error) -> bool {
+pub(super) fn is_timeout(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
@@ -341,29 +360,29 @@ impl Sequence {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::Kind;
 
     #[test]
-    fn picks_the_check_by_address() {
-        let check = |url: &str| Address::parse(url, "", "").and_then(|a| a.check().map(|_| ()));
-        for url in [
-            "rtsp://10.0.0.5/cam1",
-            "rtmp://10.0.0.5/live/cam1",
-            "srt://10.0.0.5:8890?streamid=read:cam1",
-            "https://example.com/cam1/index.m3u8?token=1",
-            "http://10.0.0.5:8889/cam1/whep",
+    fn takes_only_addresses_of_the_protocol() {
+        let accepts = |kind, address: &str| {
+            let mut config = ToolConfig::new(kind, 0);
+            config.host = address.into();
+            client(&config).is_ok()
+        };
+        for kind in [
+            Kind::RtspClient,
+            Kind::RtmpClient,
+            Kind::HlsClient,
+            Kind::SrtClient,
+            Kind::WebrtcClient,
+            Kind::MpegTsClient,
         ] {
-            assert!(check(url).is_ok(), "{url}");
+            assert!(accepts(kind, check_of(kind).2), "{kind:?}");
+            assert!(!accepts(kind, "ftp://10.0.0.5/a"));
+            assert!(!accepts(kind, "10.0.0.5"));
         }
-        for url in [
-            "",
-            "10.0.0.5",
-            "rtsp:///cam1",
-            "http://10.0.0.5/",
-            "ftp://a/b",
-        ] {
-            assert!(check(url).is_err(), "{url}");
-        }
+        assert!(!accepts(Kind::SrtClient, "rtsp://10.0.0.5/cam1"));
+        assert!(!accepts(Kind::RtspClient, "rtsp:///cam1"));
+        assert!(accepts(Kind::MpegTsClient, "rtp://@:5000"));
     }
 
     #[test]
@@ -388,12 +407,5 @@ mod tests {
             .map(|n| sequence.lost_before(n, 16))
             .into();
         assert_eq!(lost, [0, 0, 1, 0, 0]);
-    }
-
-    #[test]
-    fn needs_a_stream_address() {
-        let mut config = ToolConfig::new(Kind::StreamClient, 0);
-        config.host = "10.0.0.5".into();
-        assert!(client(&config).is_err());
     }
 }

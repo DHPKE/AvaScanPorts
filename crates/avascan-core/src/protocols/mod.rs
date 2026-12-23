@@ -12,6 +12,7 @@ pub mod hls;
 pub mod live;
 pub mod lldp;
 pub mod media;
+pub mod mpegts;
 pub mod netbios;
 pub mod ntp;
 pub mod osc;

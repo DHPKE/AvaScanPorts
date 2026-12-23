@@ -361,6 +361,11 @@ impl Inventory {
             let devices = s.vendors.iter().filter(|(_, d)| d.protocol == p.name);
             Table::new(p.id, p.name, devices, now)
         });
+        let stream_tables = live::PROTOCOLS.iter().map(|&(id, title, protocol)| {
+            let streams = s.live_streams.iter();
+            let streams = streams.filter(move |(_, stream)| stream.protocol == protocol);
+            Table::new(id, title, streams, now)
+        });
         let video = |protocol| s.video.iter().filter(move |(_, v)| v.protocol == protocol);
         let projectors: Vec<_> = s.projectors.iter().collect();
         let connections = s.connections.iter();
@@ -408,6 +413,7 @@ impl Inventory {
                 now,
             ),
         ];
+        tables.extend(stream_tables);
         tables.extend(vendor_tables);
         tables
     }

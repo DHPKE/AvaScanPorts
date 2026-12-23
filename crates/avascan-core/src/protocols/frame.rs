@@ -2,7 +2,7 @@
 //! and protocol classification for traffic statistics.
 
 use super::vendor::{self, VendorProtocol};
-use super::{ableton_link, clx, osc, psn, rtmp, srt, stun};
+use super::{ableton_link, clx, mpegts, osc, psn, rtmp, srt, stun};
 use crate::pjlink;
 use crate::util::{be16, ipv4};
 use std::net::Ipv4Addr;
@@ -305,12 +305,14 @@ fn is_psn(ip: &Ipv4, udp: &Udp) -> bool {
     ip.dst.is_multicast() && udp.dst_port == psn::PORT && psn::parse(udp.payload).is_some()
 }
 
-/// SRT and the protocols that set up WebRTC, which use any port.
+/// SRT, MPEG-TS and the protocols that set up WebRTC, which use any port.
 fn streaming(payload: &[u8]) -> Option<&'static str> {
     if stun::parse(payload).is_some() {
         Some("STUN (WebRTC)")
     } else if is_dtls(payload) {
         Some("DTLS (WebRTC)")
+    } else if mpegts::Datagram::parse(payload).is_some() {
+        Some("MPEG-TS")
     } else {
         srt::parse(payload).map(|_| "SRT")
     }

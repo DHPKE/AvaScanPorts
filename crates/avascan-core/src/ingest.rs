@@ -328,9 +328,9 @@ pub fn clx_packet(state: &mut State, src: Ipv4Addr, payload: &[u8]) {
     state.host(src, "CLX");
 }
 
-/// Recognises live streams between two devices and measures them.
+/// Recognises live streams and measures them.
 pub fn live_stream(state: &mut State, ip: &Ipv4, len: usize) {
-    if ip.dst.is_multicast() || ip.dst.is_broadcast() {
+    if ip.dst.is_broadcast() {
         return;
     }
     let ends = |src_port, dst_port| {
@@ -344,7 +344,16 @@ pub fn live_stream(state: &mut State, ip: &Ipv4, len: usize) {
         ((src, dst), live::in_tcp(dst, tcp.payload))
     } else if let Some(udp) = ip.udp() {
         let (src, dst) = ends(udp.src_port, udp.dst_port);
-        ((src, dst), live::in_udp(dst, udp.payload))
+        // Media whose setup was seen counts for the stream that was set up.
+        let known = [(src, dst), (dst, src)];
+        let sighting = if known.iter().any(|m| state.live_media.contains_key(m)) {
+            None
+        } else if ip.dst.is_multicast() {
+            live::transport_stream(dst, udp.payload)
+        } else {
+            live::in_udp(dst, udp.payload)
+        };
+        ((src, dst), sighting)
     } else {
         return;
     };
@@ -356,7 +365,7 @@ pub fn live_stream(state: &mut State, ip: &Ipv4, len: usize) {
             .unwrap_or_else(|| state.live_streams.contains_key(&(src, dst)));
         let (server, client) = if from_server { (src, dst) } else { (dst, src) };
         let client = match sighting.protocol {
-            "HLS" => any_port(client),
+            live::HLS => any_port(client),
             _ => client,
         };
         record_live_stream(state, (server, client), sighting);
@@ -375,7 +384,7 @@ pub fn live_stream(state: &mut State, ip: &Ipv4, len: usize) {
 
 fn record_live_stream(state: &mut State, ends: live::Ends, sighting: live::Sighting) {
     let known = state.live_streams.contains_key(&ends);
-    if !known && sighting.from_server == Some(true) || !state.live_streams.admits(&ends) {
+    if !known && !sighting.reveals_stream() || !state.live_streams.admits(&ends) {
         return;
     }
     let (server, client) = ends;
@@ -594,6 +603,7 @@ pub fn lldp_frame(state: &mut State, source_mac: [u8; 6], payload: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocols::mpegts;
 
     const SRC: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 5);
 
@@ -659,6 +669,27 @@ mod tests {
         packet(SERVER, SRC, 17, [8000, 7000], "somebody else's");
         let stream = packet(SERVER, SRC, 17, [8000, 6000], "media");
         assert_eq!(stream, Some(("rtsp://10.0.0.9/cam".to_string(), 3)));
+    }
+
+    #[test]
+    fn finds_multicast_mpeg_ts() {
+        const GROUP: Ipv4Addr = Ipv4Addr::new(239, 1, 1, 1);
+        let mut state = State::default();
+        let mut payload = [5000u16, 1234, 0, 0].map(u16::to_be_bytes).concat();
+        payload.extend(mpegts::tests::packet(256, 0));
+        payload.extend(mpegts::tests::program_map_packet());
+        let ip = Ipv4 {
+            src: SRC,
+            dst: GROUP,
+            protocol: 17,
+            payload: &payload,
+        };
+        live_stream(&mut state, &ip, payload.len());
+        live_stream(&mut state, &ip, payload.len());
+        let stream = state.live_streams.values().next().unwrap();
+        assert_eq!(stream.address, "udp://239.1.1.1:1234");
+        assert_eq!(stream.details, "H264 video, AAC audio, Opus audio");
+        assert_eq!(stream.meter.packets, 2);
     }
 
     #[test]

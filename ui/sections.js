@@ -51,24 +51,39 @@ export const ICONS = {
   client: icon("M5 12h11M12 8l4 4-4 4M19 5v14"),
 };
 
-const STREAM_PROTOCOLS = "RTSP RTMP HLS SRT WebRTC WHEP";
+const PROTOCOL_PREFIX = "stream-";
+
+/** The section of a streaming protocol, listed under Live Streams. */
+const protocol = (id, title) => ({ id: `${PROTOCOL_PREFIX}${id}`, title, icon: "live-streams", child: true });
+
+export const isProtocol = (section) => section.startsWith(PROTOCOL_PREFIX);
+
+/** What the page of a streaming protocol switches between: the streams found, and its two tools. */
+export const PROTOCOL_PAGES = [
+  { id: "streams", title: "Streams" },
+  { id: "client", title: "Check" },
+  { id: "server", title: "Test Image" },
+];
+
+/** The tool behind a page of a streaming protocol, such as `rtsp-client`. */
+export const protocolTool = (section, page) => `${section.slice(PROTOCOL_PREFIX.length)}-${page}`;
 
 /** Other words the sidebar search finds a section by. */
-export const KEYWORDS = {
-  "live-streams": STREAM_PROTOCOLS,
-  "tool-stream-client": STREAM_PROTOCOLS,
+const PROTOCOL_KEYWORDS = "Streaming Stream Check Test Image";
+const KEYWORDS = {
+  "stream-webrtc": "WHEP",
   "tool-ntp-client": "time clock",
 };
+export const keywordsOf = ({ id }) => `${KEYWORDS[id] ?? ""} ${isProtocol(id) ? PROTOCOL_KEYWORDS : ""}`;
 
-/** What an empty page says when its data needs more than a scan. */
-export const EMPTY_HINTS = {
-  "live-streams":
-    "Lists the RTSP, RTMP, HLS, SRT and WebRTC streams that pass this computer during a scan. This needs packet capture, and a mirror port on the switch to see other devices. Stream Check tests a single address without either.",
-};
+/** What the empty pages of streams say, as they need more than a scan. */
+export const STREAMS_HINT =
+  "Lists the streams that pass this computer during a scan. This needs packet capture, and a mirror port on the switch to see streams between other devices.";
 
 /**
  * The sidebar. A collapsed group shows how many of its entries found something,
- * or with `counts` how many rows that table has.
+ * or with `counts` how many rows that table has. A `child` belongs to the item
+ * above it.
  */
 export const SECTIONS = [
   {
@@ -108,6 +123,12 @@ export const SECTIONS = [
     group: "Media & Timing",
     items: [
       { id: "live-streams", title: "Live Streams" },
+      protocol("rtsp", "RTSP"),
+      protocol("rtmp", "RTMP"),
+      protocol("hls", "HLS"),
+      protocol("srt", "SRT"),
+      protocol("webrtc", "WebRTC"),
+      protocol("mpeg-ts", "MPEG-TS"),
       { id: "streams", title: "AES67 / SAP" },
       { id: "ptp", title: "PTP Clocks" },
       { id: "universes", title: "DMX Universes" },
@@ -131,7 +152,7 @@ export const SECTIONS = [
       "tftp-server", "ntp-server", "osc", "syslog", "snmp-traps", "modbus-server", "opcua-server"],
     icon: "server",
   },
-  { group: "Clients", tools: ["tcp-client", "udp-client", "websocket-client", "http-client", "mqtt-client", "pjlink-client", "stream-client", "ntp-client", "iperf3-client", "modbus-client", "opcua-client"], icon: "client" },
+  { group: "Clients", tools: ["tcp-client", "udp-client", "websocket-client", "http-client", "mqtt-client", "pjlink-client", "ntp-client", "iperf3-client", "modbus-client", "opcua-client"], icon: "client" },
   {
     group: "Analysis",
     counts: { table: "protocols", noun: "protocol" },

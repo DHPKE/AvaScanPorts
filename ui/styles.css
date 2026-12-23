@@ -131,12 +131,12 @@ button, input, select { font: inherit; color: inherit; }
   text-align: left;
   cursor: default;
 }
-.source-group:hover, .source-more:hover { color: var(--label); }
-.source-group .symbol, .source-more .symbol { width: 12px; height: 12px; transition: transform 0.15s ease; }
+.source-group:hover { color: var(--label); }
+.source-group .symbol { width: 12px; height: 12px; transition: transform 0.15s ease; }
 [aria-expanded="true"] > .symbol, [aria-expanded="true"] > :first-child > .symbol { transform: rotate(90deg); }
 .nav-empty { padding: 8px; }
 
-.source-item, .source-more {
+.source-item {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -150,13 +150,12 @@ button, input, select { font: inherit; color: inherit; }
   cursor: default;
 }
 
-.source-more { gap: 6px; padding-left: 10px; color: var(--label-secondary); font-size: 12px; }
+.source-item.child { padding-left: 32px; }
+.source-item.child .symbol { display: none; }
 .source-item .symbol { color: var(--blue-text); }
 .source-item:hover { background: var(--fill-hover); }
 .source-item[aria-current] { background: var(--fill); }
 .source-list .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.source-item.unseen { color: var(--label-secondary); }
-.source-item.unseen .symbol { color: inherit; }
 
 .badge {
   min-width: 20px;
@@ -281,6 +280,13 @@ button, input, select { font: inherit; color: inherit; }
 
 /* ---------- Content views ---------- */
 
+.page-switch { display: flex; gap: 2px; align-self: flex-start; margin: 12px 20px 10px; padding: 2px; border-radius: 8px; background: var(--fill-secondary); }
+.page-switch[hidden] { display: none; }
+.page-switch:not([hidden]) + .view > .tool { padding-top: 6px; }
+.page-switch button { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 14px; border: 0; border-radius: 6px; background: none; color: var(--label-secondary); font-weight: 500; }
+.page-switch button:hover { color: var(--label); }
+.page-switch button[aria-pressed="true"] { background: var(--bg-control); color: var(--label); }
+
 /* The scrollbar always has its place, so columns keep their width. */
 .view { flex: 1; overflow: auto scroll; min-height: 0; outline: none; }
 
@@ -310,6 +316,7 @@ button, input, select { font: inherit; color: inherit; }
 }
 .empty .symbol { width: 40px; height: 40px; stroke-width: 1.2; color: var(--mark); }
 .empty p { max-width: 460px; margin: 0 0 8px; }
+.empty-actions { display: flex; gap: 8px; justify-content: center; }
 .empty h2 { margin: 6px 0 0; font-size: 15px; font-weight: 600; color: var(--label); }
 
 /* Overview */
@@ -738,7 +745,7 @@ select.action-button option { background: var(--bg-elevated); color: var(--label
 }
 
 @media (pointer: coarse) {
-  .button, .icon-button, .search, .popup, .text-field, .source-item, .source-more, .action-button, .link-button, .inspector-actions .link-button { height: 40px; }
+  .button, .icon-button, .search, .popup, .text-field, .source-item, .action-button, .link-button, .inspector-actions .link-button { height: 40px; }
   .icon-button { width: 40px; }
   .source-group { min-height: 36px; }
   .table .link-button { height: 32px; }

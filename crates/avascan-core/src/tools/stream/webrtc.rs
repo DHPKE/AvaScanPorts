@@ -41,7 +41,7 @@ pub fn check(address: &Address, monitor: &mut Monitor) -> io::Result<()> {
     let body = answer.body_mut().with_config().limit(MAX_ANSWER);
     let sdp = body.read_to_string().map_err(|e| failed(e.to_string()))?;
     monitor.info("The server accepts viewers");
-    monitor.tracks(&sdp::describe(&sdp::tracks(&sdp)));
+    monitor.tracks(&sdp::describe(&sdp::accepted(&sdp)));
 
     let result = check_paths(&offer, &sdp, monitor);
     // Tell the server that nobody is going to watch.
