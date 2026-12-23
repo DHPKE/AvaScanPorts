@@ -2,7 +2,7 @@
 //! for again, so the count shows how the network behaves.
 
 use super::{failed, invalid, is_timeout, Address, Monitor, Sequence, POLL, TIMEOUT};
-use crate::protocols::media;
+use crate::protocols::mpegts;
 use crate::protocols::srt::{self, Caller, Handshake, Packet};
 use std::io;
 use std::net::UdpSocket;
@@ -12,8 +12,6 @@ const LATENCY_MS: u16 = 120;
 const RESEND: Duration = Duration::from_millis(500);
 const ACK_INTERVAL: Duration = Duration::from_millis(50);
 const KEEP_ALIVE: Duration = Duration::from_secs(1);
-/// Sequence numbers are 31 bits wide.
-const SEQUENCE_BITS: u32 = 31;
 const HEADER: usize = 16;
 
 pub fn check(address: &Address, monitor: &mut Monitor) -> io::Result<()> {
@@ -102,7 +100,10 @@ impl Link<'_, '_> {
                     last_media = Instant::now();
                     let payload = &buf[HEADER..len];
                     self.monitor.tracks(contents(payload, data.encrypted));
-                    let lost = sequence.lost_before(data.sequence, SEQUENCE_BITS);
+                    if let Some(tracks) = mpegts::tracks(payload) {
+                        self.monitor.tracks(&tracks);
+                    }
+                    let lost = sequence.lost_before(data.sequence, srt::SEQUENCE_BITS);
                     self.monitor.packet(payload.len(), lost);
                 }
                 Some((Packet::Shutdown, _)) => {
@@ -134,7 +135,7 @@ impl Link<'_, '_> {
 fn contents(payload: &[u8], encrypted: bool) -> &'static str {
     if encrypted {
         "encrypted data"
-    } else if media::is_transport_stream(payload) {
+    } else if mpegts::is_transport_stream(payload) {
         "an MPEG transport stream"
     } else {
         "data"

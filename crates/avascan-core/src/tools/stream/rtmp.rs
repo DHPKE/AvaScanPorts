@@ -1,12 +1,11 @@
 //! Plays an RTMP stream.
 
 use super::{failed, Address, Connection, Monitor};
-use crate::protocols::rtmp::{self, kind, ChunkReader, Message, Value};
+use crate::protocols::rtmp::{self, kind, text, ChunkReader, Message, Value};
 use crate::util::{be16, be32, bitrate, join};
 use std::io::{self, BufReader, Read, Write};
 use std::net::TcpStream;
 
-const HANDSHAKE: usize = 1536;
 /// Transaction numbers of the two commands that get an answer.
 const CONNECT: f64 = 1.0;
 const CREATE_STREAM: f64 = 2.0;
@@ -75,20 +74,16 @@ pub fn check(address: &Address, monitor: &mut Monitor) -> io::Result<()> {
     Ok(())
 }
 
-fn text(text: &str) -> Value {
-    Value::Text(text.into())
-}
-
 fn shake_hands(connection: &mut Connection) -> io::Result<()> {
     let mut hello = vec![3];
-    hello.resize(1 + HANDSHAKE, 0);
+    hello.resize(1 + rtmp::HANDSHAKE, 0);
     connection.write_all(&hello)?;
-    let mut answer = vec![0; 1 + 2 * HANDSHAKE];
+    let mut answer = vec![0; 1 + 2 * rtmp::HANDSHAKE];
     connection.read_exact(&mut answer)?;
     if answer[0] != 3 {
         return Err(failed("This does not look like an RTMP server"));
     }
-    connection.write_all(&answer[1..=HANDSHAKE])
+    connection.write_all(&answer[1..=rtmp::HANDSHAKE])
 }
 
 struct Session<'a> {
@@ -101,9 +96,8 @@ struct Session<'a> {
 
 impl Session<'_> {
     fn command(&mut self, stream: u32, values: &[Value]) -> io::Result<()> {
-        let mut body = Vec::new();
-        values.iter().for_each(|value| value.write(&mut body));
-        self.send(kind::COMMAND, stream, &body)
+        let message = rtmp::encode_values(kind::COMMAND, stream, values);
+        self.writer.write_all(&message)
     }
 
     fn send(&mut self, kind: u8, stream: u32, body: &[u8]) -> io::Result<()> {

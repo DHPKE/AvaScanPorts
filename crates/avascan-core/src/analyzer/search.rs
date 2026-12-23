@@ -107,7 +107,7 @@ fn hex_bytes(text: &str) -> Option<Vec<u8>> {
     let prefixed = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"));
     let digits = prefixed.unwrap_or(text);
     let separated = digits.contains([' ', ':', '-']);
-    if !separated && (prefixed.is_none() || digits.len() % 2 != 0) {
+    if !separated && (prefixed.is_none() || !digits.len().is_multiple_of(2)) {
         return None;
     }
     let pairs: Vec<&str> = if separated {

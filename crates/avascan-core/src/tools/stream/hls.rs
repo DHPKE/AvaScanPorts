@@ -198,18 +198,18 @@ mod tests {
         tools
             .start(ToolConfig {
                 host: format!("http://127.0.0.1:{port}/index.m3u8"),
-                ..ToolConfig::new(Kind::StreamClient, 0)
+                ..ToolConfig::new(Kind::HlsClient, 0)
             })
             .unwrap();
         std::thread::sleep(Duration::from_secs(1));
         std::fs::remove_dir_all(&folder).unwrap();
-        let found = texts(&tools, Kind::StreamClient, "in");
+        let found = texts(&tools, Kind::HlsClient, "in");
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(
             found[0].starts_with("Segment 0: 4.0 s at 8.0 kb/s"),
             "{found:?}"
         );
-        let info = texts(&tools, Kind::StreamClient, "info");
+        let info = texts(&tools, Kind::HlsClient, "info");
         assert_eq!(info.last().unwrap(), "End of the recording");
     }
 

@@ -1,8 +1,25 @@
 //! Recognises live streams (RTSP, RTMP, HLS, SRT, WebRTC) in captured
-//! traffic, from the packets that set them up.
+//! traffic from the packets that set them up, and MPEG-TS, which is sent
+//! without a setup, from its media.
 
-use super::{rtmp, sdp, srt, stun};
+use super::{mpegts, rtmp, sdp, srt, stun};
 use std::net::SocketAddrV4;
+
+/// Every protocol: the id and title of its table in the user interface, and its name.
+pub const PROTOCOLS: [(&str, &str, &str); 6] = [
+    ("stream-rtsp", "RTSP Streams", RTSP),
+    ("stream-rtmp", "RTMP Streams", RTMP),
+    ("stream-hls", "HLS Streams", HLS),
+    ("stream-srt", "SRT Streams", SRT),
+    ("stream-webrtc", "WebRTC Streams", WEBRTC),
+    ("stream-mpeg-ts", "MPEG-TS Streams", MPEG_TS),
+];
+const RTSP: &str = "RTSP";
+const RTMP: &str = "RTMP";
+pub const HLS: &str = "HLS";
+const SRT: &str = "SRT";
+const WEBRTC: &str = "WebRTC";
+const MPEG_TS: &str = "MPEG-TS";
 
 /// The server's and the client's end of a stream. HLS clients count without
 /// their port, which changes with every connection.
@@ -13,13 +30,21 @@ pub type Ends = (SocketAddrV4, SocketAddrV4);
 pub struct Sighting {
     pub protocol: &'static str,
     /// Sent by the server, rather than to it. `None` when the packet does not
-    /// tell. Only what a client sends reveals a new stream.
+    /// tell.
     pub from_server: Option<bool>,
     /// Where the stream is, without logins, keys and other parameters.
     pub address: Option<String>,
     pub details: Option<String>,
     /// UDP ports of server and client for the media, when it has its own flow.
     pub media_ports: Option<(u16, u16)>,
+}
+
+impl Sighting {
+    /// Whether this shows a stream by itself. A server's answer does not, as
+    /// anybody may have asked, such as a port scan.
+    pub fn reveals_stream(&self) -> bool {
+        self.from_server != Some(true) || self.protocol == MPEG_TS
+    }
 }
 
 /// Looks at a TCP segment sent to `dst`.
@@ -33,9 +58,12 @@ pub fn in_tcp(dst: SocketAddrV4, segment: &[u8]) -> Option<Sighting> {
 pub fn in_udp(dst: SocketAddrV4, datagram: &[u8]) -> Option<Sighting> {
     if let Some(message) = stun::parse(datagram) {
         return (message.ice && message.is_request()).then(|| Sighting {
-            protocol: "WebRTC",
+            protocol: WEBRTC,
             ..Default::default()
         });
+    }
+    if let Some(sighting) = transport_stream(dst, datagram) {
+        return Some(sighting);
     }
     let srt::Packet::Handshake(handshake) = srt::parse(datagram)? else {
         return None;
@@ -55,10 +83,32 @@ pub fn in_udp(dst: SocketAddrV4, datagram: &[u8]) -> Option<Sighting> {
     ];
     let details = crate::util::join(details.into_iter().flatten());
     Some(Sighting {
-        protocol: "SRT",
+        protocol: SRT,
         from_server: Some(handshake.answer),
         address,
         details: (!details.is_empty()).then_some(details),
+        media_ports: None,
+    })
+}
+
+/// Looks at a UDP datagram sent to `dst` for MPEG-TS alone, which is what
+/// goes to multicast groups.
+pub fn transport_stream(dst: SocketAddrV4, datagram: &[u8]) -> Option<Sighting> {
+    let content = mpegts::Datagram::parse(datagram)?;
+    // One packet alone is too little to tell it from other data.
+    if content.count() < 2 {
+        return None;
+    }
+    let scheme = if content.sequence.is_some() {
+        "rtp"
+    } else {
+        "udp"
+    };
+    Some(Sighting {
+        protocol: MPEG_TS,
+        from_server: Some(true),
+        address: Some(format!("{scheme}://{dst}")),
+        details: mpegts::tracks(content.packets),
         media_ports: None,
     })
 }
@@ -85,7 +135,7 @@ fn rtsp(segment: &[u8]) -> Option<Sighting> {
     };
     let tracks = sdp::tracks(&text);
     Some(Sighting {
-        protocol: "RTSP",
+        protocol: RTSP,
         from_server: Some(from_server),
         address,
         details: (!tracks.is_empty()).then(|| sdp::describe(&tracks)),
@@ -104,7 +154,7 @@ fn hls(dst: SocketAddrV4, segment: &[u8]) -> Option<Sighting> {
     }
     let host = header(&text, "Host").map_or_else(|| dst.to_string(), str::to_string);
     Some(Sighting {
-        protocol: "HLS",
+        protocol: HLS,
         from_server: Some(false),
         address: Some(format!("http://{host}{path}")),
         ..Default::default()
@@ -126,7 +176,7 @@ fn rtmp(segment: &[u8]) -> Option<Sighting> {
         _ => None,
     };
     Some(Sighting {
-        protocol: "RTMP",
+        protocol: RTMP,
         from_server: Some(matches!(name, "onStatus" | "_error")),
         address,
         details: details.map(str::to_string),
@@ -223,5 +273,22 @@ mod tests {
             Some("srt://10.0.0.5:8888?streamid=read:cam1")
         );
         assert_eq!(in_udp(DST, &[0; 40]), None);
+    }
+
+    #[test]
+    fn reads_mpeg_ts() {
+        let packets = [
+            mpegts::tests::packet(256, 0),
+            mpegts::tests::program_map_packet(),
+        ]
+        .concat();
+        let stream = in_udp(DST, &packets).unwrap();
+        assert!(stream.reveals_stream());
+        assert_eq!(stream.address.as_deref(), Some("udp://10.0.0.5:8888"));
+        assert!(stream.details.unwrap().starts_with("H264 video"));
+        let rtp = [&[0x80, 33], &[0; 10][..], &packets].concat();
+        let address = in_udp(DST, &rtp).unwrap().address;
+        assert_eq!(address.as_deref(), Some("rtp://10.0.0.5:8888"));
+        assert_eq!(in_udp(DST, &packets[..188]), None);
     }
 }

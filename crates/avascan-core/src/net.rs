@@ -103,6 +103,28 @@ pub fn udp_socket(port: u16, groups: &[Ipv4Addr], iface: Ipv4Addr) -> io::Result
     Ok(socket.into())
 }
 
+/// Opens a UDP socket that receives what is sent to a multicast `group`, on
+/// whichever interface it arrives.
+pub fn multicast_receiver(group: Ipv4Addr, port: u16) -> io::Result<UdpSocket> {
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    socket.set_reuse_address(true)?;
+    // Bound to the group, a socket does not get other groups' datagrams on the
+    // same port. Windows only binds to addresses of its own.
+    let address = if cfg!(windows) {
+        Ipv4Addr::UNSPECIFIED
+    } else {
+        group
+    };
+    #[cfg(unix)]
+    socket.set_reuse_port(true)?;
+    socket.bind(&SocketAddrV4::new(address, port).into())?;
+    let mut joined = Err(io::Error::other("No network connection"));
+    for iface in interfaces() {
+        joined = socket.join_multicast_v4(&group, &iface.ipv4).or(joined);
+    }
+    joined.map(|()| socket.into())
+}
+
 /// Opens a UDP socket on any free port that sends, multicast included,
 /// through the given interface and times out reads after `timeout`.
 pub fn query_socket(iface: Ipv4Addr, timeout: Duration) -> io::Result<UdpSocket> {

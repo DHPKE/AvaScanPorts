@@ -289,8 +289,8 @@ fn dscp(value: u8) -> String {
         46 => "EF",
         48 => "CS6",
         56 => "CS7",
-        _ if value % 8 == 0 => return format!("{value} (CS{})", value / 8),
-        _ if value % 2 == 0 && (10..=38).contains(&value) => {
+        _ if value.is_multiple_of(8) => return format!("{value} (CS{})", value / 8),
+        _ if value.is_multiple_of(2) && (10..=38).contains(&value) => {
             return format!("{value} (AF{}{})", value / 8, value % 8 / 2);
         }
         _ => return value.to_string(),

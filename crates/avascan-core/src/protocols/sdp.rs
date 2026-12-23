@@ -4,6 +4,8 @@
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Track {
     pub media: String,
+    /// 0 in a WebRTC answer turns the track down; RTSP leaves it at 0.
+    pub port: u16,
     /// Codecs offered, such as `H264` or `opus/48000/2`.
     pub codecs: Vec<String>,
     /// The track's own address in RTSP.
@@ -36,7 +38,8 @@ pub fn tracks(sdp: &str) -> Vec<Track> {
             let mut fields = media.split_whitespace();
             tracks.push(Track {
                 media: fields.next().unwrap_or_default().to_string(),
-                codecs: fields.nth(2).and_then(static_codec).into_iter().collect(),
+                port: fields.next().and_then(|p| p.parse().ok()).unwrap_or(0),
+                codecs: fields.nth(1).and_then(static_codec).into_iter().collect(),
                 control: None,
             });
         } else if let Some(track) = tracks.last_mut() {
@@ -82,6 +85,13 @@ fn static_codec(payload_type: &str) -> Option<String> {
     Some(name.to_string())
 }
 
+/// The tracks a WebRTC answer accepts.
+pub fn accepted(answer: &str) -> Vec<Track> {
+    let mut tracks = tracks(answer);
+    tracks.retain(|track| track.port != 0);
+    tracks
+}
+
 /// The value of the first `a=<name>:` line.
 pub fn attribute<'a>(sdp: &'a str, name: &str) -> Option<&'a str> {
     sdp.lines().find_map(|line| {
@@ -105,5 +115,12 @@ mod tests {
         assert_eq!(describe(&tracks), "H264 video, PCMU audio, PCMA/8000 audio");
         assert_eq!(tracks[0].control.as_deref(), Some("trackID=0"));
         assert_eq!(attribute(sdp, "ice-ufrag"), Some("abc"));
+    }
+
+    #[test]
+    fn leaves_out_tracks_turned_down() {
+        let answer = "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 H264/90000\r\n\
+            m=audio 0 UDP/TLS/RTP/SAVPF 0\r\n";
+        assert_eq!(describe(&accepted(answer)), "H264 video");
     }
 }
