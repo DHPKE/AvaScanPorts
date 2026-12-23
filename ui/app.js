@@ -665,17 +665,14 @@ function formatElapsed(secs) {
   return h ? `${h}:${m}:${s}` : `${m}:${s}`;
 }
 
-async function loadInterfaces() {
-  state.interfaces = await invoke("interfaces");
+/** Lists the interfaces to choose from; the chosen one stays chosen. */
+function showInterfaces(interfaces) {
+  state.interfaces = interfaces;
   const options = state.interfaces.length
-    ? state.interfaces.map((i) => `<option value="${escapeHtml(i.name)}">${escapeHtml(i.label)}</option>`).join("")
+    ? state.interfaces.map((i) => `<option value="${escapeHtml(i.name)}" data-key="${escapeHtml(i.name)}">${escapeHtml(i.label)}</option>`).join("")
     : `<option value="">No network interfaces</option>`;
   for (const select of [ui.iface, ui.dhcpIface]) patch(select, options);
 }
-
-// Adapters come and go (cables, USB adapters, DHCP leases): re-read them on open.
-ui.iface.addEventListener("focus", () => attempt(loadInterfaces));
-ui.dhcpIface.addEventListener("focus", () => attempt(loadInterfaces));
 
 let asked = 0;
 let answered = 0;
@@ -684,9 +681,11 @@ let answered = 0;
 async function refresh() {
   const turn = ++asked;
   try {
-    const [snapshot] = await Promise.all([invoke("snapshot"), pollTools(), pollAnalyzer(state.section === ANALYZER)]);
+    // Interfaces too: adapters come and go, and their addresses change.
+    const [snapshot, interfaces] = await Promise.all([invoke("snapshot"), invoke("interfaces"), pollTools(), pollAnalyzer(state.section === ANALYZER)]);
     if (turn < answered) return;
     answered = turn;
+    showInterfaces(interfaces);
     state.snapshot = snapshot;
     state.lastAnswer = new Date();
     state.lost = false;
@@ -699,10 +698,7 @@ async function refresh() {
 
 /** Polls once a second, one request at a time. */
 async function poll() {
-  if (!document.hidden) {
-    if (state.lost) await loadInterfaces().catch(() => {});
-    await refresh();
-  }
+  if (!document.hidden) await refresh();
   setTimeout(poll, POLL_MS);
 }
 
@@ -724,5 +720,4 @@ initAnalyzer({
   },
 });
 initDhcp({ invoke, attempt, refresh, snapshot: () => state.snapshot, interfaces: () => state.interfaces });
-await loadInterfaces().catch(() => (state.lost = true));
 poll();

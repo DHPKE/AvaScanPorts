@@ -10,7 +10,10 @@ use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// How often a running scan checks whether its interface got another address.
+const ADDRESS_CHECK: Duration = Duration::from_secs(2);
 
 /// User-selectable scan settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,7 +59,7 @@ struct Session {
 #[derive(Default)]
 pub struct Engine {
     inventory: Arc<Inventory>,
-    session: Mutex<Option<Session>>,
+    session: Arc<Mutex<Option<Session>>>,
     dhcp: Mutex<Option<DhcpServer>>,
     /// The results cleared last, for undo.
     cleared: Mutex<Option<State>>,
@@ -92,10 +95,12 @@ impl Engine {
         let ctx = Ctx::new(self.inventory.clone(), iface, options);
         let handles = workers::start_all(&ctx);
         *lock(&self.session) = Some(Session {
-            ctx,
+            ctx: ctx.clone(),
             started: Instant::now(),
             handles,
         });
+        let session = self.session.clone();
+        ctx.spawn("address", move |ctx| follow_address(&session, ctx));
         Ok(())
     }
 
@@ -205,6 +210,37 @@ impl Engine {
     }
 }
 
+/// Restarts the workers of a scan when its interface gets another address:
+/// their sockets and the subnet they search belong to the old one.
+fn follow_address(session: &Mutex<Option<Session>>, mut ctx: Ctx) {
+    while ctx.sleep(ADDRESS_CHECK) {
+        let Some(iface) = readdressed(&ctx.iface, net::interfaces()) else {
+            continue;
+        };
+        let mut session = lock(session);
+        // Stopped, or replaced by another scan, in the meantime.
+        let Some(session) = session.as_mut().filter(|_| ctx.running()) else {
+            return;
+        };
+        ctx.stop();
+        ctx.inventory.log(
+            "Info",
+            format!("Address changed, scan continues on {}", iface.label),
+        );
+        ctx = Ctx::new(ctx.inventory.clone(), iface, ctx.options.clone());
+        session.handles = workers::start_all(&ctx);
+        session.ctx = ctx.clone();
+    }
+}
+
+/// The interface `old` as it is now, if its address or subnet changed. While
+/// it has no address (cable out, waiting for DHCP) there is nothing to move to.
+fn readdressed(old: &NetInterface, now: Vec<NetInterface>) -> Option<NetInterface> {
+    now.into_iter()
+        .find(|i| i.name == old.name)
+        .filter(|i| (i.ipv4, i.prefix) != (old.ipv4, old.prefix))
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -213,5 +249,34 @@ impl Drop for Engine {
     fn drop(&mut self) {
         self.stop();
         self.stop_dhcp();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn iface(name: &str, ipv4: [u8; 4], prefix: u8) -> NetInterface {
+        NetInterface {
+            name: name.into(),
+            label: String::new(),
+            ipv4: ipv4.into(),
+            prefix,
+            mac: None,
+            index: 0,
+        }
+    }
+
+    #[test]
+    fn notices_a_new_address_of_the_scanned_interface() {
+        let old = iface("lan1", [10, 0, 0, 5], 24);
+        let other = iface("lan2", [10, 0, 1, 5], 24);
+        let now = |lan1| readdressed(&old, vec![other.clone(), lan1]);
+
+        assert!(now(old.clone()).is_none());
+        assert!(readdressed(&old, vec![other.clone()]).is_none());
+        let moved = now(iface("lan1", [10, 0, 0, 6], 24)).unwrap();
+        assert_eq!(moved.ipv4, Ipv4Addr::new(10, 0, 0, 6));
+        assert_eq!(now(iface("lan1", [10, 0, 0, 5], 16)).unwrap().prefix, 16);
     }
 }
