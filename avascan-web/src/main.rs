@@ -23,7 +23,7 @@ const MAX_BODY: u64 = 64 * 1024;
 const WORKERS: usize = 4;
 
 /// The interface files, built into the program.
-const FILES: [(&str, &[u8], &str); 11] = [
+const FILES: [(&str, &[u8], &str); 16] = [
     (
         "index.html",
         include_bytes!("../../ui/index.html"),
@@ -62,6 +62,31 @@ const FILES: [(&str, &[u8], &str); 11] = [
     (
         "opcua.js",
         include_bytes!("../../ui/opcua.js"),
+        "text/javascript; charset=utf-8",
+    ),
+    (
+        "table.js",
+        include_bytes!("../../ui/table.js"),
+        "text/javascript; charset=utf-8",
+    ),
+    (
+        "overview.js",
+        include_bytes!("../../ui/overview.js"),
+        "text/javascript; charset=utf-8",
+    ),
+    (
+        "inspector.js",
+        include_bytes!("../../ui/inspector.js"),
+        "text/javascript; charset=utf-8",
+    ),
+    (
+        "dhcp.js",
+        include_bytes!("../../ui/dhcp.js"),
+        "text/javascript; charset=utf-8",
+    ),
+    (
+        "dom.js",
+        include_bytes!("../../ui/dom.js"),
         "text/javascript; charset=utf-8",
     ),
     (
@@ -136,6 +161,10 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<String, String> 
 fn handle(app: &App, mut request: Request) {
     let path = request.url().split('?').next().unwrap_or("").to_string();
     let response = match (request.method(), path.strip_prefix("/api/")) {
+        (Method::Post, Some("analyzer_pcap")) => match read_args(&mut request) {
+            Ok(_) => file_response(app.engine.packets_pcap()),
+            Err(message) => json_response(400, &Value::String(message)),
+        },
         (Method::Post, Some(command)) => {
             let command = command.to_string();
             match read_args(&mut request) {
@@ -200,6 +229,10 @@ fn run(app: &App, command: &str, args: &Map<String, Value>) -> Result<Value, Str
             engine.clear();
             Ok(Value::Null)
         }
+        "restore_results" => {
+            engine.restore();
+            Ok(Value::Null)
+        }
         "start_dhcp" => {
             engine.start_dhcp(arg::<DhcpConfig>(args, "config")?)?;
             Ok(Value::Null)
@@ -240,7 +273,7 @@ fn run(app: &App, command: &str, args: &Map<String, Value>) -> Result<Value, Str
         }
         "tool_request" => tools.request(arg::<Kind>(args, "kind")?, arg(args, "request")?),
         "tool_clear_log" => {
-            tools.clear_log();
+            tools.clear_log(arg(args, "kind")?);
             Ok(Value::Null)
         }
         "tools" => Ok(json!({
@@ -265,6 +298,13 @@ fn json_response(status: u16, value: &Value) -> Response<std::io::Cursor<Vec<u8>
     Response::from_data(value.to_string())
         .with_status_code(status)
         .with_header(header("Content-Type", "application/json"))
+        .with_header(header("Cache-Control", "no-store"))
+}
+
+/// A file to download, here the recorded packets.
+fn file_response(contents: Vec<u8>) -> Response<std::io::Cursor<Vec<u8>>> {
+    Response::from_data(contents)
+        .with_header(header("Content-Type", "application/vnd.tcpdump.pcap"))
         .with_header(header("Cache-Control", "no-store"))
 }
 
@@ -336,6 +376,10 @@ mod tests {
         assert!(run(&app, "snapshot", &Map::new()).unwrap().is_object());
         let update = run(&app, "tools", &args(json!({ "since": 0 }))).unwrap();
         assert!(update["running"].is_array() && update["log"].is_array());
+        assert!(run(&app, "restore_results", &Map::new()).is_ok());
+        let kind = args(json!({ "kind": "mqtt-broker" }));
+        assert!(run(&app, "tool_clear_log", &kind).is_ok());
+        assert!(run(&app, "tool_clear_log", &Map::new()).is_err());
         assert!(run(&app, "start_scan", &args(json!({ "interface": "nope0" }))).is_err());
         let request = args(json!({ "kind": "opcua-client", "request": { "op": "browse" } }));
         assert!(run(&app, "tool_request", &request).is_err());
@@ -352,6 +396,13 @@ mod tests {
         assert_eq!(static_file("/app.js").status_code().0, 200);
         assert_eq!(static_file("/apps.js").status_code().0, 200);
         assert_eq!(static_file("/opcua.js").status_code().0, 200);
+        // Every module the interface imports is there.
+        for (_, bytes, _) in FILES.iter().filter(|(name, ..)| name.ends_with(".js")) {
+            for import in String::from_utf8_lossy(bytes).split("from \"./").skip(1) {
+                let name = import.split('"').next().unwrap();
+                assert_eq!(static_file(name).status_code().0, 200, "{name}");
+            }
+        }
         assert_eq!(static_file("/preview.js").status_code().0, 404);
         assert_eq!(static_file("/../Cargo.toml").status_code().0, 404);
     }

@@ -88,7 +88,7 @@ server and open `index.html`.
 
 ## Keeping up with AvaScan
 
-`crates/avascan-core` and `ui/` come from AvaScan (commit `e46adc8`). To take
+`crates/avascan-core` and `ui/` come from AvaScan (commit `ac5436d`). To take
 newer AvaScan changes, copy those two folders over again and keep the two
 port-specific changes in `ui/`: the file `web.js` and the backend choice at
 the top of `app.js`.

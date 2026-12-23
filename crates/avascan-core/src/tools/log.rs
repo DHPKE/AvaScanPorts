@@ -63,8 +63,9 @@ impl Log {
         guard.1.iter().filter(|e| e.seq > seq).cloned().collect()
     }
 
-    pub fn clear(&self) {
-        lock(&self.0).1.clear();
+    /// Forgets the lines of one tool.
+    pub fn clear(&self, tool: Kind) {
+        lock(&self.0).1.retain(|e| e.tool != tool);
     }
 }
 
@@ -97,6 +98,17 @@ fn hex(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clears_one_tool_only() {
+        let log = Log::default();
+        for tool in [Kind::Syslog, Kind::Osc] {
+            log.add(tool, INFO, "", "Started".into(), &[]);
+        }
+        log.clear(Kind::Syslog);
+        let left: Vec<_> = log.since(0).into_iter().map(|e| e.tool).collect();
+        assert_eq!(left, [Kind::Osc]);
+    }
 
     #[test]
     fn renders_control_bytes_visibly() {

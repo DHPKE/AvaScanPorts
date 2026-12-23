@@ -105,6 +105,29 @@ pub fn ago(elapsed: Duration) -> String {
     }
 }
 
+/// Formats a number with thousands separators, e.g. `1,234,567`.
+pub fn count(n: u64) -> String {
+    let digits = n.to_string();
+    let mut text = String::with_capacity(digits.len() * 4 / 3);
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+/// Formats a number of bytes using SI units.
+pub fn size(bytes: u64) -> String {
+    match bytes as f64 {
+        b if b >= 1e9 => format!("{:.2} GB", b / 1e9),
+        b if b >= 1e6 => format!("{:.1} MB", b / 1e6),
+        b if b >= 1e3 => format!("{:.1} kB", b / 1e3),
+        b => format!("{b:.0} B"),
+    }
+}
+
 /// Formats a bit rate using SI units.
 pub fn bitrate(bits_per_sec: f64) -> String {
     match bits_per_sec {
@@ -145,6 +168,11 @@ mod tests {
         assert_eq!(c_string(b"abc\0\0def", 0, 8), "abc");
         assert_eq!(ago(Duration::from_secs(125)), "2m");
         assert_eq!(bitrate(1_500_000.0), "1.50 Mb/s");
+        assert_eq!((count(26), count(612_000)), ("26".into(), "612,000".into()));
+        assert_eq!(
+            (size(300), size(612_000_000)),
+            ("300 B".into(), "612.0 MB".into())
+        );
         assert_eq!(timeticks(8_640_000 + 360_000), "1d 01h 00m");
     }
 

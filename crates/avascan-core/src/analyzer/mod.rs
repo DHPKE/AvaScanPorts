@@ -29,6 +29,9 @@ const MAX_PACKETS: usize = 20_000;
 const MAX_BYTES: usize = 32 << 20;
 /// Most rows handed to the user interface at once: the newest matches.
 const MAX_ROWS: usize = 1_000;
+/// Start of a pcap file: magic number, version 2.4, time zone, accuracy,
+/// longest packet, and Ethernet as the link type.
+const PCAP_HEADER: [u32; 6] = [0xa1b2_c3d4, 0x0004_0002, 0, 0, 65_535, 1];
 const ETHERTYPE_ARP: u16 = 0x0806;
 
 /// The device whose traffic is recorded.
@@ -252,6 +255,26 @@ impl Analyzer {
         list
     }
 
+    /// Every packet kept, as a pcap file other tools can read.
+    pub fn pcap(&self) -> Vec<u8> {
+        let packets = Vec::from_iter(self.lock().packets.iter().cloned());
+        let mut file = Vec::new();
+        for field in PCAP_HEADER {
+            file.extend(field.to_le_bytes());
+        }
+        for packet in packets {
+            let fields = [
+                packet.at.as_secs() as u32,
+                packet.at.subsec_micros(),
+                packet.data.len() as u32,
+                packet.wire_len,
+            ];
+            fields.iter().for_each(|f| file.extend(f.to_le_bytes()));
+            file.extend_from_slice(&packet.data);
+        }
+        file
+    }
+
     /// The packet with this id, decoded, unless it has made room for newer ones.
     pub fn detail(&self, id: u64) -> Option<PacketDetail> {
         let (packet, start) = {
@@ -354,6 +377,17 @@ pub(crate) mod tests {
         assert_eq!(analyzer.list(&Query::default()).recorded, 1);
         analyzer.focus(None, None);
         assert_eq!(analyzer.list(&Query::default()).recorded, 0);
+    }
+
+    #[test]
+    fn writes_a_pcap_file() {
+        let analyzer = analyzer();
+        let frame = udp_frame([10, 0, 0, 9], 40_000, 40_000, b"hello");
+        analyzer.offer(Duration::from_micros(3_000_007), 60, &frame);
+        let file = analyzer.pcap();
+        assert_eq!(file[..8], [0xd4, 0xc3, 0xb2, 0xa1, 2, 0, 4, 0]);
+        assert_eq!(file[24..32], [3, 0, 0, 0, 7, 0, 0, 0]);
+        assert_eq!(file[40..], frame);
     }
 
     #[test]

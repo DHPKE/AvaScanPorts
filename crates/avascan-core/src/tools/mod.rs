@@ -324,8 +324,8 @@ impl Tools {
         self.log.since(seq)
     }
 
-    pub fn clear_log(&self) {
-        self.log.clear();
+    pub fn clear_log(&self, kind: Kind) {
+        self.log.clear(kind);
     }
 
     fn lock(&self) -> MutexGuard<'_, BTreeMap<Kind, Handle>> {

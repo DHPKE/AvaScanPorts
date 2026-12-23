@@ -3,7 +3,7 @@
 use crate::names::Names;
 use crate::protocols::ptp::{GrandmasterInfo, Version};
 use crate::protocols::{clx, psn};
-use crate::util::{ago, bitrate, hex_colon, join, timeticks};
+use crate::util::{ago, bitrate, count, hex_colon, join, size, timeticks};
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 /// A record that can be shown as a row of a table.
 pub trait Row {
     const COLUMNS: &'static [&'static str];
+    /// Whether such records can have links.
+    const OPENS: bool = false;
     fn cells(&self, now: Instant) -> Vec<String>;
     fn highlight(&self) -> bool {
         false
@@ -112,6 +114,7 @@ impl Host {
 }
 
 impl Row for Host {
+    const OPENS: bool = true;
     const COLUMNS: &'static [&'static str] = &[
         "IP Address",
         "MAC Address",
@@ -177,6 +180,7 @@ impl Service {
 }
 
 impl Row for Service {
+    const OPENS: bool = true;
     const COLUMNS: &'static [&'static str] = &[
         "IP Address",
         "Name",
@@ -609,7 +613,7 @@ impl Row for Universe {
             self.protocol.to_string(),
             self.universe.to_string(),
             opt(&self.source),
-            self.meter.packets.to_string(),
+            count(self.meter.packets),
             bitrate(self.meter.bits_per_sec),
         ]
     }
@@ -901,6 +905,13 @@ pub struct Connection {
     pub pids: String,
 }
 
+impl Connection {
+    /// The two ends, which tell connections apart.
+    pub fn ends(&self) -> (&str, &str, &str) {
+        (self.protocol, &self.local, &self.remote)
+    }
+}
+
 impl Row for Connection {
     const COLUMNS: &'static [&'static str] = &["Protocol", "Local", "Remote", "State", "PID"];
     fn cells(&self, _: Instant) -> Vec<String> {
@@ -997,7 +1008,7 @@ impl Row for Vlan {
             join(&self.priorities),
             self.macs.len().to_string(),
             join(&self.inner_vlans),
-            self.meter.packets.to_string(),
+            count(self.meter.packets),
             bitrate(self.meter.bits_per_sec),
             via.to_string(),
         ]
@@ -1017,8 +1028,8 @@ impl Row for ProtocolStat {
     fn cells(&self, _: Instant) -> Vec<String> {
         vec![
             self.name.to_string(),
-            self.meter.packets.to_string(),
-            self.meter.bytes.to_string(),
+            count(self.meter.packets),
+            size(self.meter.bytes),
             format!("{:.1} %", self.share * 100.0),
             bitrate(self.meter.bits_per_sec),
         ]
@@ -1028,6 +1039,8 @@ impl Row for ProtocolStat {
 /// A line of the activity log.
 #[derive(Debug, Clone)]
 pub struct Event {
+    /// Grows with every line.
+    pub id: u64,
     pub at: Instant,
     pub level: &'static str,
     pub message: String,
@@ -1134,6 +1147,7 @@ impl NetworkDevice {
 }
 
 impl Row for NetworkDevice {
+    const OPENS: bool = true;
     const COLUMNS: &'static [&'static str] = &[
         "IP Address",
         "MAC Address",
@@ -1196,14 +1210,21 @@ pub struct Issue {
 }
 
 impl Row for Issue {
-    const COLUMNS: &'static [&'static str] =
-        &["Severity", "Problem", "Subject", "Details", "Since"];
+    const COLUMNS: &'static [&'static str] = &[
+        "Severity",
+        "Problem",
+        "Subject",
+        "Details",
+        "What to Do",
+        "Since",
+    ];
     fn cells(&self, now: Instant) -> Vec<String> {
         vec![
             self.severity.to_string(),
             self.problem.to_string(),
             self.subject.clone(),
             self.detail.clone(),
+            crate::diagnostics::advice(self.problem).to_string(),
             format!("{} ago", ago(now - self.since)),
         ]
     }

@@ -7,8 +7,10 @@ use crate::limits::{Capped, CappedSet};
 use crate::names::NameSource;
 use crate::protocols::{live, ptp::Version, vendor};
 use crate::records::*;
+use crate::util::hex_colon;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt::Debug;
 use std::net::Ipv4Addr;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -157,7 +159,7 @@ impl State {
         let name = moved
             .names
             .best()
-            .map_or_else(|| crate::util::hex_colon(&mac), str::to_string);
+            .map_or_else(|| hex_colon(&mac), str::to_string);
         self.log("Info", format!("{name} moved from {old} to {new}"));
         if let Some(host) = self.hosts.get_mut(&new) {
             host.names.inherit(moved.names);
@@ -195,7 +197,9 @@ impl State {
         if self.events.len() == MAX_EVENTS {
             self.events.pop_back();
         }
+        let id = self.events.front().map_or(0, |newest| newest.id + 1);
         self.events.push_front(Event {
+            id,
             at: Instant::now(),
             level,
             message: message.into(),
@@ -314,15 +318,18 @@ impl State {
         }
     }
 
-    /// Forgets everything discovered.
-    pub fn clear(&mut self) {
-        let capture_since = self.watch.capture_since;
-        *self = State {
-            capture_status: std::mem::take(&mut self.capture_status),
-            capture_active: self.capture_active,
-            ..State::default()
-        };
-        self.watch.capture_since = capture_since;
+    /// Forgets everything discovered and returns it, so it can be restored.
+    pub fn clear(&mut self) -> State {
+        self.replace(State::default())
+    }
+
+    /// Swaps in other results. The state of the packet capture stays.
+    pub fn replace(&mut self, results: State) -> State {
+        let mut old = std::mem::replace(self, results);
+        self.capture_status = std::mem::take(&mut old.capture_status);
+        self.capture_active = old.capture_active;
+        self.watch.capture_since = old.watch.capture_since;
+        old
     }
 }
 
@@ -351,39 +358,55 @@ impl Inventory {
         let s = self.lock();
         let now = Instant::now();
         let vendor_tables = vendor::ALL.iter().map(|p| {
-            let devices = s.vendors.values().filter(|d| d.protocol == p.name);
+            let devices = s.vendors.iter().filter(|(_, d)| d.protocol == p.name);
             Table::new(p.id, p.name, devices, now)
         });
-        let video = |protocol| s.video.values().filter(move |v| v.protocol == protocol);
+        let video = |protocol| s.video.iter().filter(move |(_, v)| v.protocol == protocol);
         let projectors: Vec<_> = s.projectors.iter().collect();
+        let connections = s.connections.iter();
         let mut tables = vec![
-            Table::new("issues", "Issues", s.issues.values(), now),
-            Table::new("hosts", "Devices", s.hosts.values(), now),
-            Table::new("services", "Services & Ports", s.services.values(), now),
+            Table::new("issues", "Issues", s.issues.iter(), now),
+            Table::new("hosts", "Devices", s.hosts.iter(), now),
+            Table::new("services", "Services & Ports", s.services.iter(), now),
             Table::new("ndi", "NDI", video("NDI"), now),
             Table::new("omt", "OMT", video("OMT"), now),
-            Table::new("dante", "Dante", s.dante.values(), now),
-            Table::new("nmos", "NMOS", s.nmos.values(), now),
-            Table::new("streams", "AES67 / SAP", s.streams.values(), now),
-            Table::new("live-streams", "Live Streams", s.live_streams.values(), now),
-            Table::new("ptp", "PTP Clocks", s.ptp.values(), now),
-            Table::new("artnet", "Art-Net", s.artnet.values(), now),
-            Table::new("sacn", "sACN", s.sacn.values(), now),
-            Table::new("universes", "DMX Universes", s.universes.values(), now),
-            Table::new("projectors", "Projectors", projectors.iter(), now),
-            Table::new("psn", "PosiStageNet", s.trackers.values(), now),
-            Table::new("ableton-link", "Ableton Link", s.link_peers.values(), now),
-            Table::new("oscquery", "OSCQuery", s.oscquery.values(), now),
-            Table::new("clx", "CLX Decks", s.clx_decks.values(), now),
-            Table::new("mdns", "mDNS Services", s.mdns.values(), now),
-            Table::new("lldp", "LLDP Neighbors", s.lldp.values(), now),
-            Table::new("dhcp", "DHCP", s.dhcp.values(), now),
-            Table::new("snmp", "SNMP Agents", s.snmp.values(), now),
-            Table::new("multicast", "Multicast", s.multicast.values(), now),
-            Table::new("vlans", "VLANs & Trunks", s.vlans.values(), now),
-            Table::new("protocols", "Protocols", s.protocols.values(), now),
-            Table::new("connections", "Connections", s.connections.iter(), now),
-            Table::new("events", "Activity", s.events.iter(), now),
+            Table::new("dante", "Dante", s.dante.iter(), now),
+            Table::new("nmos", "NMOS", s.nmos.iter(), now),
+            Table::new("streams", "AES67 / SAP", s.streams.iter(), now),
+            Table::new("live-streams", "Live Streams", s.live_streams.iter(), now),
+            Table::new("ptp", "PTP Clocks", s.ptp.iter(), now),
+            Table::new("artnet", "Art-Net", s.artnet.iter(), now),
+            Table::new("sacn", "sACN", s.sacn.iter(), now),
+            Table::new("universes", "DMX Universes", s.universes.iter(), now),
+            Table::new(
+                "projectors",
+                "Projectors",
+                projectors.iter().map(|p| (p.0, p)),
+                now,
+            ),
+            Table::new("psn", "PosiStageNet", s.trackers.iter(), now),
+            Table::new("ableton-link", "Ableton Link", s.link_peers.iter(), now),
+            Table::new("oscquery", "OSCQuery", s.oscquery.iter(), now),
+            Table::new("clx", "CLX Decks", s.clx_decks.iter(), now),
+            Table::new("mdns", "mDNS Services", s.mdns.iter(), now),
+            Table::new("lldp", "LLDP Neighbors", s.lldp.iter(), now),
+            Table::new("dhcp", "DHCP", s.dhcp.iter(), now),
+            Table::new("snmp", "SNMP Agents", s.snmp.iter(), now),
+            Table::new("multicast", "Multicast", s.multicast.iter(), now),
+            Table::new("vlans", "VLANs & Trunks", s.vlans.iter(), now),
+            Table::new("protocols", "Protocols", s.protocols.iter(), now),
+            Table::new(
+                "connections",
+                "Connections",
+                connections.map(|c| (c.ends(), c)),
+                now,
+            ),
+            Table::new(
+                "events",
+                "Activity",
+                s.events.iter().map(|e| (e.id, e)),
+                now,
+            ),
         ];
         tables.extend(vendor_tables);
         tables
@@ -406,20 +429,25 @@ impl Inventory {
             .filter(|h| on_network(h.ip))
             .map(|h| {
                 let client = h.mac.and_then(|mac| clients.remove(&mac));
-                NetworkDevice::new(Some(h), client)
+                (h.ip.to_string(), NetworkDevice::new(Some(h), client))
             })
             .collect();
         devices.extend(
             clients
-                .into_values()
-                .map(|c| NetworkDevice::new(None, Some(c))),
+                .into_iter()
+                .map(|(mac, c)| (hex_colon(mac), NetworkDevice::new(None, Some(c)))),
         );
         Table::new(
             "dhcp-network",
             "Devices on This Network",
-            devices.iter(),
+            devices.iter().map(|(key, d)| (key, d)),
             Instant::now(),
         )
+    }
+
+    /// DHCP servers seen answering.
+    pub fn dhcp_servers(&self) -> Vec<Ipv4Addr> {
+        self.lock().watch.dhcp_servers.keys().copied().collect()
     }
 
     /// Current packet capture status message.
@@ -434,26 +462,31 @@ pub struct Table {
     pub id: &'static str,
     pub title: &'static str,
     pub columns: &'static [&'static str],
+    /// Whether rows of this table can have links, now or later.
+    pub opens: bool,
     pub rows: Vec<TableRow>,
 }
 
 /// A rendered row.
 #[derive(Debug, Clone, Serialize)]
 pub struct TableRow {
+    /// Identifies the record for as long as it is listed, whatever its cells say.
+    pub key: String,
     pub cells: Vec<String>,
     pub highlight: bool,
     pub links: Vec<Link>,
 }
 
 impl Table {
-    fn new<'a, R: Row + 'a>(
+    fn new<'a, K: Debug, R: Row + 'a>(
         id: &'static str,
         title: &'static str,
-        records: impl Iterator<Item = &'a R>,
+        records: impl Iterator<Item = (K, &'a R)>,
         now: Instant,
     ) -> Self {
         let rows = records
-            .map(|r| TableRow {
+            .map(|(key, r)| TableRow {
+                key: format!("{key:?}"),
                 cells: r.cells(now),
                 highlight: r.highlight(),
                 links: r.links(),
@@ -463,6 +496,7 @@ impl Table {
             id,
             title,
             columns: R::COLUMNS,
+            opens: R::OPENS,
             rows,
         }
     }
@@ -500,6 +534,28 @@ mod tests {
         s.tick(1.0);
         assert!(!s.ptp[&(Version::V2, 0, "a".into())].best_master);
         assert!(s.ptp[&(Version::V2, 0, "b".into())].best_master);
+    }
+
+    #[test]
+    fn rows_keep_their_key_while_cells_change() {
+        let inventory = Inventory::default();
+        let key = |inventory: &Inventory| inventory.tables()[1].rows[0].key.clone();
+        inventory.lock().host(OLD, "ARP");
+        let before = key(&inventory);
+        inventory.lock().host_mac(OLD, MAC, "ARP");
+        assert_eq!(key(&inventory), before);
+    }
+
+    #[test]
+    fn cleared_results_come_back() {
+        let mut s = State::default();
+        s.host(OLD, "ARP");
+        let cleared = s.clear();
+        s.capture_status = "Capturing".into();
+        assert!(s.hosts.is_empty());
+        s.replace(cleared);
+        assert_eq!(addresses(&s), [OLD]);
+        assert_eq!(s.capture_status, "Capturing");
     }
 
     const MAC: [u8; 6] = [2, 0, 0, 0, 0, 1];

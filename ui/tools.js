@@ -3,7 +3,9 @@
 // form (clients.js) or the OPC UA node tree (opcua.js) offer those instead.
 
 import { FORMS, wireForm } from "./clients.js";
+import { count, escapeHtml, patch } from "./dom.js";
 import { initOpcua, opcuaPanel, wireOpcua, updateOpcua } from "./opcua.js";
+import { ICONS } from "./sections.js";
 
 const MAX_LOG = 5000;
 
@@ -66,11 +68,13 @@ const LOGIN_FIELDS = {
   password: () => `<label>Password <input id="tool-password" class="text-field" type="password" autocomplete="off"></label>`,
 };
 
-const ARROWS = { in: "←", out: "→", info: "•", error: "!" };
+const DIRECTIONS = { in: "Received", out: "Sent", info: "Note", error: "Error" };
 const ENDINGS = { lf: "\n", crlf: "\r\n", cr: "\r" };
 
-let env; // { invoke, escapeHtml, toast, view }
-const log = [];
+let env; // { invoke, attempt, save, view }
+let log = [];
+/** What was typed on each page and not started yet: kind -> { field id: value }. Never passwords. */
+const drafts = new Map();
 let lastSeq = 0;
 let running = new Map(); // kind -> status
 
@@ -83,11 +87,10 @@ export function initTools(environment) {
 export async function pollTools() {
   const update = await env.invoke("tools", { since: lastSeq });
   running = new Map(update.running.map((s) => [s.kind, s]));
-  if (update.log.length) {
-    log.push(...update.log);
-    lastSeq = update.log.at(-1).seq;
-    log.splice(0, Math.max(0, log.length - MAX_LOG));
-  }
+  const fresh = update.log.filter((e) => e.seq > lastSeq); // polls may overlap
+  if (!fresh.length) return;
+  log = [...log, ...fresh].slice(-MAX_LOG);
+  lastSeq = fresh.at(-1).seq;
 }
 
 export const isRunning = (kind) => running.has(kind);
@@ -103,23 +106,40 @@ function saveSettings(kind, { password, ...values }) {
   localStorage.setItem(`avascan.tool.${kind}`, JSON.stringify({ ...values, host }));
 }
 
+/** Fills in the address of a device before the page of a client opens. */
+export function prefillTool(kind, host) {
+  if (!isRunning(kind)) drafts.set(kind, { ...drafts.get(kind), "tool-host": host });
+}
+
+/** Keeps what is typed on a page, and puts it back. */
+function keepDraft(kind, page) {
+  const fields = [...page.querySelectorAll("input[id], select[id]")].filter((f) => f.type !== "password" && !f.closest(".node-tree, #node-form"));
+  const value = (field) => (field.type === "checkbox" ? "checked" : "value");
+  const draft = drafts.get(kind) ?? {};
+  for (const field of fields) if (field.id in draft) field[value(field)] = draft[field.id];
+  page.querySelector("form:not(#node-form)")?.dispatchEvent(new Event("change")); // the fields it shows depend on its choices
+  page.addEventListener("input", (e) => {
+    if (fields.includes(e.target)) drafts.set(kind, { ...drafts.get(kind), [e.target.id]: e.target[value(e.target)] });
+  });
+}
+
 /** Builds the page of a tool; later updates only touch its status and log. */
 export function renderTool(kind) {
   const tool = TOOLS[kind];
-  const { escapeHtml } = env;
   const s = settings(kind);
+  const picksFolders = !!window.__TAURI__; // elsewhere the folder is on the computer that runs AvaScan
   const setting = {
     host: `<label>Host <input id="tool-host" class="text-field wide" placeholder="192.168.1.10" value="${escapeHtml(s.host)}" spellcheck="false"></label>`,
     address: `<label>Address <input id="tool-host" class="text-field address" placeholder="rtsp://192.168.1.50/stream1" value="${escapeHtml(s.host)}" spellcheck="false"></label>`,
-    folder: `<label>Folder <input id="tool-folder" class="text-field wide" placeholder="${tool.optional ? "Test page" : "Choose a folder"}" value="${escapeHtml(s.folder)}" spellcheck="false"></label>
-      <button id="tool-choose" class="button">Choose…</button>`,
+    folder: `<label>Folder <input id="tool-folder" class="text-field wide" placeholder="${tool.optional ? "Test page" : "/path/to/folder"}" value="${escapeHtml(s.folder)}" spellcheck="false"></label>
+      ${picksFolders ? `<button id="tool-choose" class="button">Choose…</button>` : ""}`,
   }[tool.setting] ?? "";
   const login = (tool.login ?? []).map((field) => LOGIN_FIELDS[field](escapeHtml(s.username))).join("");
   const send = {
-    peers: `<input id="send-target" class="text-field" list="tool-peers" placeholder="All peers" spellcheck="false"><datalist id="tool-peers"></datalist>`,
-    topic: `<input id="send-address" class="text-field" placeholder="Topic" spellcheck="false">`,
-    osc: `<input id="send-target" class="text-field" placeholder="host:port" spellcheck="false">
-      <input id="send-address" class="text-field" placeholder="/address" spellcheck="false">`,
+    peers: `<input id="send-target" class="text-field" list="tool-peers" placeholder="All peers" aria-label="Send to" spellcheck="false"><datalist id="tool-peers"></datalist>`,
+    topic: `<input id="send-address" class="text-field" placeholder="Topic" aria-label="Topic" spellcheck="false">`,
+    osc: `<input id="send-target" class="text-field" placeholder="host:port" aria-label="Send to" spellcheck="false">
+      <input id="send-address" class="text-field" placeholder="/address" aria-label="OSC address" spellcheck="false">`,
   }[tool.send] ?? "";
   const placeholder = tool.example ?? (tool.send === "osc" ? "Arguments, e.g. 0.75 1 on" : "Data to send");
   const raw = tool.send === "peers" || tool.send === "topic"; // sends bytes, so offer hex and line endings
@@ -130,7 +150,7 @@ export function renderTool(kind) {
       ${setting}
       ${login}
       <button id="tool-toggle" class="button primary">Start</button>
-      <span id="tool-status" class="footnote"></span>
+      <span id="tool-status" class="footnote" role="status"></span>
     </div>
     <p class="footnote tool-hint">${escapeHtml(tool.hint)}</p>
     ${form ? `<form id="send-bar" class="send-bar command-form">${form.html()}<button class="button primary">${form.button}</button></form>` : ""}
@@ -138,20 +158,22 @@ export function renderTool(kind) {
     <div class="log-bar">
       <span class="log-title">Log</span>
       <label class="check"><input id="log-hex" type="checkbox"> Hex</label>
+      <button id="log-save" class="button">Save…</button>
       <button id="log-clear" class="button">Clear</button>
     </div>
-    <div id="tool-log" class="log"></div>
+    <div id="tool-log" class="log" role="log" aria-label="${escapeHtml(tool.title)} log" tabindex="0"></div>
     ${tool.send && !form ? `<form id="send-bar" class="send-bar">
       ${send}
-      <input id="send-data" class="text-field grow" placeholder="${escapeHtml(placeholder)}" spellcheck="false">
-      ${!raw ? "" : `<select id="send-format" class="text-field narrow">
+      <input id="send-data" class="text-field grow" placeholder="${escapeHtml(placeholder)}" aria-label="${tool.send === "command" ? "Command" : "Data to send"}" spellcheck="false">
+      ${!raw ? "" : `<select id="send-format" class="text-field" aria-label="Format">
         <option value="text">Text</option><option value="hex">Hex</option></select>
-      <select id="send-ending" class="text-field narrow" title="Line ending">
+      <select id="send-ending" class="text-field" aria-label="Line ending" title="Line ending">
         <option value="">No ending</option><option value="lf">LF</option><option value="crlf">CR LF</option><option value="cr">CR</option></select>`}
       <button class="button primary">Send</button>
     </form>` : ""}
   </div>`;
   wire(kind);
+  keepDraft(kind, env.view.firstElementChild);
   updateTool(kind);
 }
 
@@ -166,10 +188,14 @@ export function updateTool(kind) {
   toggle.classList.toggle("destructive", !!status);
   page.querySelectorAll(".tool-bar input").forEach((input) => (input.disabled = !!status));
   page.querySelector("#tool-status").textContent = status
-    ? `Running${status.port ? ` on port ${status.port}` : ""}${status.peers.length ? ` · ${status.peers.length} peer${status.peers.length > 1 ? "s" : ""}` : ""}`
+    ? `Running${status.port ? ` on port ${status.port}` : ""}${status.peers.length ? ` · ${count(status.peers.length, "peer")}` : ""}`
     : "Stopped";
+  for (const button of page.querySelectorAll("form .button.primary")) {
+    button.disabled = !status;
+    button.title = status ? "" : "Press Start first";
+  }
   const peers = page.querySelector("#tool-peers");
-  if (peers) peers.innerHTML = (status?.peers ?? []).map((p) => `<option value="${env.escapeHtml(p)}">`).join("");
+  if (peers) patch(peers, (status?.peers ?? []).map((p) => `<option value="${escapeHtml(p)}">`).join(""));
   if (TOOLS[kind].tree) updateOpcua(!!status);
 
   const box = page.querySelector("#tool-log");
@@ -183,14 +209,14 @@ export function updateTool(kind) {
   if (atBottom) box.scrollTop = box.scrollHeight;
 }
 
+const logTime = (at) => `${new Date(at).toLocaleTimeString([], { hour12: false })}.${String(at % 1000).padStart(3, "0")}`;
+const logText = (entry, hex) => (hex && entry.hex ? entry.hex : entry.text);
+
 function logLine(entry, hex) {
-  const { escapeHtml } = env;
-  const time = new Date(entry.at).toLocaleTimeString([], { hour12: false }) + `.${String(entry.at % 1000).padStart(3, "0")}`;
-  const text = hex && entry.hex ? entry.hex : entry.text;
   const size = entry.bytes ? `<span class="log-size">${entry.bytes} B</span>` : "";
   return `<div class="log-line ${entry.direction}">
-    <span class="log-time">${time}</span><span class="log-arrow">${ARROWS[entry.direction]}</span>
-    <span class="log-peer">${escapeHtml(entry.peer)}</span><span class="log-text">${escapeHtml(text)}</span>${size}
+    <span class="log-time">${logTime(entry.at)}</span><span class="log-arrow" title="${DIRECTIONS[entry.direction]}">${ICONS[entry.direction]}</span>
+    <span class="log-peer">${escapeHtml(entry.peer)}</span><span class="log-text">${escapeHtml(logText(entry, hex))}</span>${size}
   </div>`;
 }
 
@@ -204,26 +230,31 @@ function wire(kind) {
     password: $("tool-password")?.value ?? "",
   });
 
-  $("tool-toggle").addEventListener("click", async () => {
-    try {
+  const update = async () => {
+    await pollTools();
+    updateTool(kind);
+  };
+
+  $("tool-toggle").addEventListener("click", () =>
+    env.attempt(async () => {
       if (isRunning(kind)) {
         await env.invoke("tool_stop", { kind });
       } else {
         saveSettings(kind, values());
         await env.invoke("tool_start", { config: { kind, ...values() } });
       }
-      await pollTools();
-      updateTool(kind);
-    } catch (err) {
-      env.toast(String(err));
-    }
-  });
+      await update();
+    }),
+  );
 
-  $("tool-choose")?.addEventListener("click", async () => {
-    const dialog = window.__TAURI__?.dialog;
-    const folder = dialog ? await dialog.open({ directory: true }) : prompt("Folder on the AvaScan device");
-    if (folder) $("tool-folder").value = folder;
-  });
+  $("tool-choose")?.addEventListener("click", () =>
+    env.attempt(async () => {
+      const folder = await window.__TAURI__.dialog.open({ directory: true });
+      if (!folder) return;
+      $("tool-folder").value = folder;
+      $("tool-folder").dispatchEvent(new Event("input", { bubbles: true }));
+    }),
+  );
 
   $("log-hex").addEventListener("change", () => {
     $("tool-log").innerHTML = "";
@@ -231,10 +262,20 @@ function wire(kind) {
     updateTool(kind);
   });
 
-  $("log-clear").addEventListener("click", async () => {
-    await env.invoke("tool_clear_log");
-    log.length = 0;
-    $("tool-log").innerHTML = "";
+  $("log-clear").addEventListener("click", () =>
+    env.attempt(async () => {
+      await env.invoke("tool_clear_log", { kind });
+      log = log.filter((e) => e.tool !== kind);
+      $("tool-log").replaceChildren();
+    }),
+  );
+
+  $("log-save").addEventListener("click", () => {
+    const hex = $("log-hex").checked;
+    const lines = log
+      .filter((e) => e.tool === kind)
+      .map((e) => [new Date(e.at).toISOString(), DIRECTIONS[e.direction], e.peer, logText(e, hex)].join("\t"));
+    env.save("save_text", { name: `avascan-${kind}.txt`, text: `${lines.join("\n")}\n` });
   });
 
   if (TOOLS[kind].tree) wireOpcua(env.view);
@@ -252,14 +293,9 @@ function wire(kind) {
       data: form ? form.command($) : $("send-data").value + ending,
       hex,
     };
-    try {
+    await env.attempt(async () => {
       await env.invoke("tool_send", { kind, message });
-      setTimeout(async () => {
-        await pollTools();
-        updateTool(kind);
-      }, 100);
-    } catch (err) {
-      env.toast(String(err));
-    }
+      setTimeout(() => env.attempt(update), 100); // the answer is often there by then
+    });
   });
 }

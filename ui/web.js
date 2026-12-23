@@ -7,21 +7,31 @@ export async function invoke(command, args = {}) {
   if (command === "open_link") return openLink(args.url, args.app);
   if (command === "installed_apps") return [...APPS[args.role]];
   if (command === "choose_app") return chooseApp();
+  // Files go to this browser's downloads.
+  if (command === "save_text") return download(args.name, new Blob([args.text], { type: "text/plain" }));
+  if (command === "save_packets") return download(args.name, await (await post("analyzer_pcap")).blob());
+  const text = await (await post(command, args)).text();
+  return text ? JSON.parse(text) : null;
+}
+
+/** Sends a command; a refused one throws the server's reason. */
+async function post(command, args = {}) {
   const res = await fetch(`api/${encodeURIComponent(command)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(args),
     credentials: "same-origin",
   });
-  const text = await res.text();
-  let body = null;
-  try {
-    body = text ? JSON.parse(text) : null;
-  } catch {
-    // a proxy error page or similar
-  }
-  if (!res.ok) throw typeof body === "string" ? body : `AvaScan: ${res.status} ${res.statusText}`;
-  return body;
+  if (res.ok) return res;
+  const reason = await res.json().catch(() => null); // a proxy error page or similar
+  throw typeof reason === "string" ? reason : `AvaScan: ${res.status} ${res.statusText}`;
+}
+
+function download(name, blob) {
+  const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: name });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60_000); // once the browser has read it
+  return true;
 }
 
 /**
