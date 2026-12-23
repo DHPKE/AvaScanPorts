@@ -1,8 +1,9 @@
-//! Checks a live stream (RTSP, RTMP, HLS, SRT, WebRTC or MPEG-TS) by playing it
+//! Checks a live stream (RTSP, RTMP, HLS, SRT, WebRTC, MPEG-TS or OMT) by playing it
 //! without showing it: which tracks it has, its bit rate, and what gets lost.
 
 mod hls;
 mod mpegts;
+mod omt;
 mod rtmp;
 mod rtsp;
 mod srt;
@@ -40,6 +41,7 @@ fn check_of(kind: Kind) -> (Check, &'static [&'static str], &'static str) {
         Kind::SrtClient => (srt::check, &["srt"], "srt://192.168.1.50:8890"),
         Kind::WebrtcClient => (webrtc::check, WEB, "http://192.168.1.50:8889/stream1/whep"),
         Kind::MpegTsClient => (mpegts::check, TRANSPORT_STREAM, "udp://239.1.1.1:5000"),
+        Kind::OmtClient => (omt::check, &["omt"], "omt://192.168.1.50:6400"),
         _ => (rtsp::check, &["rtsp"], "rtsp://192.168.1.50/stream1"),
     }
 }
@@ -53,6 +55,10 @@ pub fn client(config: &ToolConfig) -> io::Result<Runner> {
         .ok()
         .filter(|address| schemes.contains(&address.url.scheme()))
         .ok_or_else(|| invalid(format!("Enter the full address, such as {example}")))?;
+    let address = Address {
+        stream_key: config.stream_key.trim().to_string(),
+        ..address
+    };
     Ok(Box::new(move |ctx| {
         let shown = live::public_url(address.url.as_str());
         let mut said = BTreeSet::new();
@@ -96,6 +102,8 @@ struct Address {
     url: Url,
     username: String,
     password: String,
+    /// The stream key or ID, if it is not part of the address.
+    stream_key: String,
 }
 
 impl Address {
@@ -126,6 +134,7 @@ impl Address {
             url,
             username,
             password,
+            stream_key: String::new(),
         })
     }
 
@@ -375,6 +384,7 @@ mod tests {
             Kind::SrtClient,
             Kind::WebrtcClient,
             Kind::MpegTsClient,
+            Kind::OmtClient,
         ] {
             assert!(accepts(kind, check_of(kind).2), "{kind:?}");
             assert!(!accepts(kind, "ftp://10.0.0.5/a"));
