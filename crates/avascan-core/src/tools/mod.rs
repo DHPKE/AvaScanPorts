@@ -26,6 +26,9 @@ mod websocket;
 
 pub use log::LogEntry;
 
+use crate::inventory::Table;
+use crate::records::LocalPort;
+use crate::sockets::{self, Transport};
 use base64::prelude::{Engine, BASE64_STANDARD};
 use log::Log;
 use serde::{Deserialize, Serialize};
@@ -38,12 +41,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a tool's loop waits when there is nothing to do.
 const IDLE: Duration = Duration::from_millis(20);
 /// How long the interface waits for a tool to answer a request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the list of local ports is shown before it is read again.
+const PORTS_REFRESH: Duration = Duration::from_secs(3);
 /// Most peers a tool lists; datagram senders can forge any number of addresses.
 const MAX_PEERS: usize = 256;
 
@@ -93,6 +98,32 @@ impl Kind {
     /// Whether the tool answers requests (see [`Tools::request`]).
     fn answers_requests(self) -> bool {
         matches!(self, Self::OpcuaClient | Self::NtpClient)
+    }
+
+    /// The name of a server and what it opens its port for. Clients use any free port.
+    fn server(self) -> Option<(&'static str, Transport)> {
+        use Transport::{Tcp, Udp};
+        Some(match self {
+            Self::TcpServer => ("TCP Server", Tcp),
+            Self::UdpServer => ("UDP Server", Udp),
+            Self::WebsocketServer => ("WebSocket Server", Tcp),
+            Self::MqttBroker => ("MQTT Broker", Tcp),
+            Self::HttpServer => ("HTTP Server", Tcp),
+            Self::Iperf3Server => ("iPerf3 Server", Tcp),
+            Self::Osc => ("OSC", Udp),
+            Self::Syslog => ("Syslog", Udp),
+            Self::TftpServer => ("TFTP Server", Udp),
+            Self::SnmpTraps => ("SNMP Traps", Udp),
+            Self::NtpServer => ("NTP Server", Udp),
+            Self::RtspServer => ("RTSP Test Image", Tcp),
+            Self::RtmpServer => ("RTMP Test Image", Tcp),
+            Self::HlsServer => ("HLS Test Image", Tcp),
+            Self::SrtServer => ("SRT Test Image", Udp),
+            Self::WebrtcServer => ("WebRTC Test Image", Tcp),
+            Self::ModbusServer => ("Modbus TCP Server", Tcp),
+            Self::OpcuaServer => ("OPC UA Server", Tcp),
+            _ => return None,
+        })
     }
 }
 
@@ -186,6 +217,8 @@ pub struct ToolStatus {
 pub struct Tools {
     running: Mutex<BTreeMap<Kind, Handle>>,
     log: Arc<Log>,
+    /// The local ports read last, and when.
+    ports: Mutex<Option<(Instant, Vec<LocalPort>)>>,
 }
 
 struct Handle {
@@ -246,7 +279,7 @@ impl Tools {
                         runner(ctx);
                     }
                     Err(e) => {
-                        let _ = opened.send(Err(describe_error(&e, tool.port)));
+                        let _ = opened.send(Err(e));
                     }
                 }
                 shared.finished.store(true, Ordering::Relaxed);
@@ -254,10 +287,10 @@ impl Tools {
             .map_err(|e| e.to_string())?;
         let result = open_result
             .recv()
-            .unwrap_or_else(|_| Err("The tool failed while starting".into()));
+            .unwrap_or_else(|_| Err(io::Error::other("The tool failed while starting")));
         if let Err(e) = result {
             let _ = thread.join();
-            return Err(e);
+            return Err(describe_error(&e, &config, &running));
         }
         running.insert(
             config.kind,
@@ -338,6 +371,26 @@ impl Tools {
             .collect()
     }
 
+    /// The ports of this computer in use, by AvaScan's servers and everything else.
+    pub fn local_ports(&self) -> Table {
+        let running = self.lock();
+        let mut read = lock(&self.ports);
+        if read
+            .as_ref()
+            .is_none_or(|(at, _)| at.elapsed() > PORTS_REFRESH)
+        {
+            *read = Some((Instant::now(), sockets::local_ports().unwrap_or_default()));
+        }
+        let ports = read.iter_mut().flat_map(|(_, ports)| ports);
+        let rows = ports.map(|p| {
+            if let Some(name) = server_on(&running, p.transport, p.port).filter(|_| p.own) {
+                p.used_by = format!("AvaScan: {name}");
+            }
+            ((p.port, p.transport, p.used_by.clone()), &*p)
+        });
+        Table::new("local-ports", "Local Ports", rows, Instant::now())
+    }
+
     /// Log entries after `seq`.
     pub fn log_since(&self, seq: u64) -> Vec<LogEntry> {
         self.log.since(seq)
@@ -407,10 +460,33 @@ fn open(config: &ToolConfig) -> io::Result<Runner> {
     }
 }
 
-fn describe_error(error: &io::Error, port: u16) -> String {
-    match error.kind() {
-        io::ErrorKind::AddrInUse => format!("Port {port} is already in use"),
-        io::ErrorKind::PermissionDenied => {
+/// The running server that has a port, if it is one of AvaScan's.
+fn server_on(
+    running: &BTreeMap<Kind, Handle>,
+    transport: Transport,
+    port: u16,
+) -> Option<&'static str> {
+    running
+        .values()
+        .filter(|h| h.config.port == port)
+        .filter_map(|h| h.config.kind.server())
+        .find_map(|(name, opens)| (opens == transport).then_some(name))
+}
+
+fn describe_error(
+    error: &io::Error,
+    config: &ToolConfig,
+    running: &BTreeMap<Kind, Handle>,
+) -> String {
+    let port = config.port;
+    match (error.kind(), config.kind.server()) {
+        (io::ErrorKind::AddrInUse, Some((_, transport))) => {
+            let ours = server_on(running, transport, port)
+                .map_or(sockets::OWN.into(), |name| format!("AvaScan's {name}"));
+            let problem = sockets::occupied(transport, port, &ours);
+            format!("{problem}. Stop it, or choose another port.")
+        }
+        (io::ErrorKind::PermissionDenied, Some(_)) => {
             format!("Port {port} needs administrator rights, or choose a port above 1023")
         }
         _ => error.to_string(),
@@ -591,5 +667,30 @@ mod tests {
         let texts: Vec<String> = tools.log_since(0).into_iter().map(|e| e.text).collect();
         assert!(texts.contains(&"hello\\r\\n".to_string()), "{texts:?}");
         tools.stop(Kind::TcpServer);
+    }
+
+    #[test]
+    fn names_what_occupies_a_port() {
+        let tools = Tools::default();
+        let start = |kind, port| tools.start(ToolConfig::new(kind, port));
+        let port = free_port();
+        start(Kind::TcpServer, port).unwrap();
+
+        let expected = format!(
+            "Port {port} (TCP) is already in use by AvaScan's TCP Server. Stop it, or choose another port."
+        );
+        for kind in [Kind::MqttBroker, Kind::HttpServer, Kind::OpcuaServer] {
+            assert_eq!(start(kind, port).unwrap_err(), expected);
+        }
+        // The same number is free for UDP.
+        start(Kind::UdpServer, port).unwrap();
+
+        let rows = tools.local_ports().rows;
+        for (protocol, name) in [("TCP", "TCP Server"), ("UDP", "UDP Server")] {
+            let used_by = format!("AvaScan: {name}");
+            assert!(rows.iter().any(|r| r.cells[0] == port.to_string()
+                && r.cells[1] == protocol
+                && r.cells[3] == used_by));
+        }
     }
 }

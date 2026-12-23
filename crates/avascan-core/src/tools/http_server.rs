@@ -3,6 +3,7 @@
 
 use super::{files, log, Ctx, Runner, ToolConfig};
 use std::io::{self, Read};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -29,7 +30,8 @@ pub fn server(config: &ToolConfig) -> io::Result<Runner> {
             format!("Folder not found: {}", folder.display()),
         ));
     }
-    let server = Server::http(("0.0.0.0", config.port)).map_err(io::Error::other)?;
+    let listener = TcpListener::bind(("0.0.0.0", config.port))?;
+    let server = Server::from_listener(listener, None).map_err(io::Error::other)?;
     Ok(Box::new(move |ctx| {
         // Each request is answered on its own thread, so a client that sends
         // its body slowly holds up neither the others nor stopping the server.

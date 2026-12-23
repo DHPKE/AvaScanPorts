@@ -12,6 +12,10 @@ with a stream check and a test image to send. It also has test servers and
 clients (TCP, UDP, WebSocket, MQTT, HTTP, PJLink, iPerf3, TFTP, NTP, OSC,
 Syslog, SNMP traps, Modbus, OPC UA), a DHCP server and a packet analyzer.
 
+**Local Ports**, under Analysis, lists the ports in use on the device itself and
+the service or program that has each one. A server that cannot start because its
+port is taken names the one that has it.
+
 ## Opening devices
 
 **Web**, **SSH** and **VNC** buttons open a device from the computer you browse

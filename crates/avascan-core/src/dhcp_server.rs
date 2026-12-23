@@ -5,6 +5,7 @@ use crate::ingest;
 use crate::inventory::Inventory;
 use crate::net::NetInterface;
 use crate::protocols::dhcp::{self, Lease, Message, MessageType};
+use crate::sockets::{self, Transport};
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::collections::{HashMap, HashSet};
@@ -115,7 +116,19 @@ impl DhcpServer {
     ) -> Result<Self, String> {
         config.validate(iface)?;
         let socket = open_socket(iface, config.server_ip).map_err(|e| {
-            format!("Cannot open DHCP port 67: {e}. Run AvaScan with administrator privileges, and stop any other DHCP server on this computer.")
+            let port = dhcp::SERVER_PORT;
+            match e.kind() {
+                io::ErrorKind::AddrInUse => {
+                    let problem = sockets::occupied(Transport::Udp, port, sockets::OWN);
+                    format!(
+                        "{problem}. Stop it first: only one DHCP server can run on this computer."
+                    )
+                }
+                io::ErrorKind::PermissionDenied => {
+                    format!("DHCP port {port} needs administrator rights")
+                }
+                _ => format!("Cannot open DHCP port {port}: {e}"),
+            }
         })?;
         inventory.log(
             "Info",

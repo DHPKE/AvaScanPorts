@@ -187,6 +187,14 @@ const SNAPSHOT = {
       [["mDNS", "5,210", "2.1 MB", "0.2 %", "8.1 kb/s"]],
       [["LLDP", "26", "9.1 kB", "0.0 %", "120 b/s"]],
     ]),
+    t("local-ports", "Local Ports", ["Port", "Protocol", "Service", "Used By", "Reachable At", "PID"], [
+      [["22", "TCP", "SSH", "ssh", "All addresses", ""]],
+      [["123", "UDP", "NTP", "chrony", "This computer only", ""]],
+      [["1883", "TCP", "MQTT", "AvaScan: MQTT Broker", "All addresses", "812"]],
+      [["5353", "UDP", "mDNS", "avahi-daemon", "All addresses", ""]],
+      [["8090", "TCP", "", "AvaScan", "This computer only", "812"]],
+      [["9090", "TCP", "HTTP", "enzo-webui", "All addresses", ""]],
+    ]),
     t("connections", "Connections", ["Protocol", "Local", "Remote", "State", "PID"], [
       [["TCP", "192.168.10.21:52144", "192.168.10.61:80", "ESTABLISHED", "4120"]],
       [["UDP", "0.0.0.0:5353", "", "", "301"]],
