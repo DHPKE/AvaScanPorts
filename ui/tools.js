@@ -1,9 +1,10 @@
 // Tools pages: test servers and clients, each with its settings, a log of
 // what was received and sent, and a bar to send data. Clients with a command
-// form (clients.js) or the OPC UA node tree (opcua.js) offer those instead.
+// form (clients.js) or a panel of their own (opcua.js, ntp.js) offer those instead.
 
 import { FORMS, wireForm } from "./clients.js";
 import { count, escapeHtml, patch } from "./dom.js";
+import { initNtp, ntpPanel, updateNtp, wireNtp } from "./ntp.js";
 import { initOpcua, opcuaPanel, wireOpcua, updateOpcua } from "./opcua.js";
 import { ICONS } from "./sections.js";
 
@@ -76,6 +77,10 @@ export const TOOLS = {
     ...testImage("MPEG-TS", undefined, "Goes to a multicast group in this network or to one receiver, in plain UDP (udp://) or RTP (rtp://)."),
     setting: "address", address: "udp://239.1.1.1:5000", host: "udp://239.1.1.1:5000",
   },
+  "ntp-client": {
+    title: "NTP Client", port: 123, setting: "servers",
+    hint: "Finds the NTP servers on the networks of the computer running AvaScan and shows their time. Add servers elsewhere by name or address, separated by commas. Offset is how far a server's clock is ahead of that computer's.",
+  },
   "iperf3-client": {
     title: "iPerf3 Client", port: 5201, setting: "host", send: "form",
     hint: "Tests throughput against any iperf3 server. Start connects to the server, Run Test runs one test; UDP tests show jitter and loss, at the chosen rate per stream.",
@@ -85,9 +90,15 @@ export const TOOLS = {
     hint: "Reads and writes coils and registers. Values may be one number or a list such as [1, 2, 3]; registers take -32768–65535 or 0x hex. The unit id reaches a device behind a gateway.",
   },
   "opcua-client": {
-    title: "OPC UA Client", port: 4840, setting: "host", tree: true,
+    title: "OPC UA Client", port: 4840, setting: "host",
     hint: "Connects without security as an anonymous user; the host may also be a full opc.tcp:// address. Open objects in the tree and edit writable values in place (Enter writes, Esc cancels), or choose a variable below to read, write or subscribe to.",
   },
+};
+
+/** What some clients show between their settings and the log. */
+const PANELS = {
+  "opcua-client": { html: opcuaPanel, wire: wireOpcua, update: updateOpcua },
+  "ntp-client": { html: ntpPanel, wire: wireNtp, update: updateNtp },
 };
 
 const LOGIN_FIELDS = {
@@ -98,7 +109,7 @@ const LOGIN_FIELDS = {
 const DIRECTIONS = { in: "Received", out: "Sent", info: "Note", error: "Error" };
 const ENDINGS = { lf: "\n", crlf: "\r\n", cr: "\r" };
 
-let env; // { invoke, attempt, save, view }
+let env; // { invoke, attempt, save, view, deviceName }
 let log = [];
 /** What was typed on each page and not started yet: kind -> { field id: value }. Never passwords. */
 const drafts = new Map();
@@ -108,6 +119,7 @@ let running = new Map(); // kind -> status
 export function initTools(environment) {
   env = environment;
   initOpcua(environment);
+  initNtp(environment);
 }
 
 /** Fetches the running tools and new log lines. */
@@ -158,6 +170,7 @@ export function renderTool(kind) {
   const setting = {
     host: `<label>Host <input id="tool-host" class="text-field wide" placeholder="192.168.1.10" value="${escapeHtml(s.host)}" spellcheck="false"></label>`,
     address: `<label>Address <input id="tool-host" class="text-field address" placeholder="${tool.address}" value="${escapeHtml(s.host)}" spellcheck="false"></label>`,
+    servers: `<label>Servers <input id="tool-host" class="text-field address" placeholder="Optional: pool.ntp.org, 10.0.0.1" value="${escapeHtml(s.host)}" spellcheck="false"></label>`,
     folder: `<label>Folder <input id="tool-folder" class="text-field wide" placeholder="${tool.optional ? "Test page" : "/path/to/folder"}" value="${escapeHtml(s.folder)}" spellcheck="false"></label>
       ${picksFolders ? `<button id="tool-choose" class="button">Choose…</button>` : ""}`,
   }[tool.setting] ?? "";
@@ -181,7 +194,7 @@ export function renderTool(kind) {
     </div>
     <p class="footnote tool-hint">${escapeHtml(tool.hint)}</p>
     ${form ? `<form id="send-bar" class="send-bar command-form">${form.html()}<button class="button primary">${form.button}</button></form>` : ""}
-    ${tool.tree ? opcuaPanel() : ""}
+    ${PANELS[kind]?.html() ?? ""}
     <div class="log-bar">
       <span class="log-title">Log</span>
       <label class="check"><input id="log-hex" type="checkbox"> Hex</label>
@@ -223,7 +236,7 @@ export function updateTool(kind) {
   }
   const peers = page.querySelector("#tool-peers");
   if (peers) patch(peers, (status?.peers ?? []).map((p) => `<option value="${escapeHtml(p)}">`).join(""));
-  if (TOOLS[kind].tree) updateOpcua(!!status);
+  PANELS[kind]?.update(!!status);
 
   const box = page.querySelector("#tool-log");
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
@@ -305,7 +318,7 @@ function wire(kind) {
     env.save("save_text", { name: `avascan-${kind}.txt`, text: `${lines.join("\n")}\n` });
   });
 
-  if (TOOLS[kind].tree) wireOpcua(env.view);
+  PANELS[kind]?.wire(env.view);
   const form = FORMS[kind];
   const saveForm = form && wireForm(kind, $("send-bar"), $);
 

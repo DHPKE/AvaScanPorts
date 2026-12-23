@@ -280,8 +280,9 @@ button, input, select { font: inherit; color: inherit; }
 
 /* ---------- Content views ---------- */
 
-.page-switch { display: flex; gap: 2px; align-self: flex-start; margin: 12px 20px 0; padding: 2px; border-radius: 8px; background: var(--fill-secondary); }
+.page-switch { display: flex; gap: 2px; align-self: flex-start; margin: 12px 20px 10px; padding: 2px; border-radius: 8px; background: var(--fill-secondary); }
 .page-switch[hidden] { display: none; }
+.page-switch:not([hidden]) + .view > .tool { padding-top: 6px; }
 .page-switch button { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 14px; border: 0; border-radius: 6px; background: none; color: var(--label-secondary); font-weight: 500; }
 .page-switch button:hover { color: var(--label); }
 .page-switch button[aria-pressed="true"] { background: var(--bg-control); color: var(--label); }
@@ -626,6 +627,10 @@ select.action-button option { background: var(--bg-elevated); color: var(--label
 
 .node-tree { flex: 3 1 0; min-height: 160px; overflow: auto; border-radius: var(--radius); background: var(--bg-elevated); }
 .node-tree ~ .log { flex: 2 1 0; }
+.server-table { flex: 2 1 0; min-height: 120px; overflow: auto; border-radius: var(--radius); background: var(--bg-elevated); }
+.server-table .table th { background: var(--bg-elevated); border-bottom: 1px solid var(--separator); }
+.server-table .unsure td:last-child { color: var(--orange); }
+.server-empty { margin: 12px; }
 .node-rows .node-row:focus-visible { outline-offset: -2px; }
 .node-rows .node-row[aria-selected="true"] { background: var(--fill); }
 .node-row {

@@ -81,6 +81,13 @@ function toolsOf(section) {
 }
 /** The tool on show, if any. */
 const currentTool = () => toolsOf(state.section).find((kind) => !isProtocol(state.section) || kind === protocolTool(state.section, state.protocolPage));
+
+/** The name the scan found for the device at `ip`, or nothing. */
+function deviceName(ip) {
+  const hosts = tableById("hosts");
+  const row = hosts?.rows.find((r) => cell(hosts, r, "IP Address") === ip);
+  return row ? cell(hosts, row, "Name") : "";
+}
 /** The table of the page on show, if it has one. */
 const currentTable = () => (currentTool() ? undefined : tableById(state.section === "dhcp-server" ? DHCP_TABLE : state.section));
 
@@ -681,7 +688,7 @@ async function poll() {
 document.body.classList.toggle("platform-macos", !!window.__TAURI__ && navigator.userAgent.includes("Mac"));
 loadOptions();
 initApps({ invoke, toast: showToast });
-initTools({ invoke, attempt, save, view: ui.view });
+initTools({ invoke, attempt, save, view: ui.view, deviceName });
 initAnalyzer({
   invoke,
   attempt,

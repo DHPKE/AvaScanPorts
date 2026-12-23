@@ -63,6 +63,7 @@ pub enum Kind {
     TftpServer,
     SnmpTraps,
     NtpServer,
+    NtpClient,
     TcpClient,
     UdpClient,
     WebsocketClient,
@@ -90,7 +91,7 @@ pub enum Kind {
 impl Kind {
     /// Whether the tool answers requests (see [`Tools::request`]).
     fn answers_requests(self) -> bool {
-        matches!(self, Self::OpcuaClient)
+        matches!(self, Self::OpcuaClient | Self::NtpClient)
     }
 }
 
@@ -102,7 +103,7 @@ pub struct ToolConfig {
     pub port: u16,
     /// Remote host for clients (a WebSocket client may add a path: `host/path`);
     /// the full address for the stream clients and the MPEG-TS test image, which
-    /// leave `port` at 0.
+    /// leave `port` at 0; any number of servers, or none, for the NTP client.
     #[serde(default)]
     pub host: String,
     /// Folder served by the HTTP and TFTP servers.
@@ -292,7 +293,7 @@ impl Tools {
     }
 
     /// Asks a running tool for data the interface shows outside the log, such as
-    /// the children of an OPC UA node, and waits for the answer.
+    /// the children of an OPC UA node or the NTP servers found, and waits for the answer.
     pub fn request(&self, kind: Kind, request: Value) -> Result<Value, String> {
         if !kind.answers_requests() {
             return Err("This tool takes no requests".into());
@@ -392,6 +393,7 @@ fn open(config: &ToolConfig) -> io::Result<Runner> {
         Kind::TftpServer => tftp::server(config),
         Kind::SnmpTraps => snmp_traps::receiver(config),
         Kind::NtpServer => ntp::server(config),
+        Kind::NtpClient => ntp::client(config),
         Kind::ModbusServer => modbus::server(config),
         Kind::ModbusClient => modbus::client(config),
         Kind::OpcuaServer => opcua::server(config),

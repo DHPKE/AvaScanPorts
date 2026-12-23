@@ -70,7 +70,11 @@ export const protocolTool = (section, page) => `${section.slice(PROTOCOL_PREFIX.
 
 /** Other words the sidebar search finds a section by. */
 const PROTOCOL_KEYWORDS = "Streaming Stream Check Test Image";
-export const keywordsOf = ({ id }) => (id === "stream-webrtc" ? "WHEP " : "") + (isProtocol(id) ? PROTOCOL_KEYWORDS : "");
+const KEYWORDS = {
+  "stream-webrtc": "WHEP",
+  "tool-ntp-client": "time clock",
+};
+export const keywordsOf = ({ id }) => `${KEYWORDS[id] ?? ""} ${isProtocol(id) ? PROTOCOL_KEYWORDS : ""}`;
 
 /** What the empty pages of streams say, as they need more than a scan. */
 export const STREAMS_HINT =
@@ -148,7 +152,7 @@ export const SECTIONS = [
       "tftp-server", "ntp-server", "osc", "syslog", "snmp-traps", "modbus-server", "opcua-server"],
     icon: "server",
   },
-  { group: "Clients", tools: ["tcp-client", "udp-client", "websocket-client", "http-client", "mqtt-client", "pjlink-client", "iperf3-client", "modbus-client", "opcua-client"], icon: "client" },
+  { group: "Clients", tools: ["tcp-client", "udp-client", "websocket-client", "http-client", "mqtt-client", "pjlink-client", "ntp-client", "iperf3-client", "modbus-client", "opcua-client"], icon: "client" },
   {
     group: "Analysis",
     counts: { table: "protocols", noun: "protocol" },

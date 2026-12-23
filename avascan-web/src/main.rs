@@ -23,7 +23,7 @@ const MAX_BODY: u64 = 64 * 1024;
 const WORKERS: usize = 4;
 
 /// The interface files, built into the program.
-const FILES: [(&str, &[u8], &str); 16] = [
+const FILES: [(&str, &[u8], &str); 17] = [
     (
         "index.html",
         include_bytes!("../../ui/index.html"),
@@ -62,6 +62,11 @@ const FILES: [(&str, &[u8], &str); 16] = [
     (
         "opcua.js",
         include_bytes!("../../ui/opcua.js"),
+        "text/javascript; charset=utf-8",
+    ),
+    (
+        "ntp.js",
+        include_bytes!("../../ui/ntp.js"),
         "text/javascript; charset=utf-8",
     ),
     (
