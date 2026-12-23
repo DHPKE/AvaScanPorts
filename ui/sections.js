@@ -51,6 +51,24 @@ export const ICONS = {
   client: icon("M5 12h11M12 8l4 4-4 4M19 5v14"),
 };
 
+const STREAM_PROTOCOLS = "RTSP RTMP HLS SRT WebRTC WHEP";
+
+/** Other words the sidebar search finds a section by. */
+export const KEYWORDS = {
+  "live-streams": STREAM_PROTOCOLS,
+  "tool-stream-client": STREAM_PROTOCOLS,
+};
+
+/** What an empty page says when its data needs more than a scan. */
+export const EMPTY_HINTS = {
+  "live-streams":
+    "Lists the RTSP, RTMP, HLS, SRT and WebRTC streams that pass this computer during a scan. This needs packet capture, and a mirror port on the switch to see other devices. Stream Check tests a single address without either.",
+};
+
+/**
+ * The sidebar. A collapsed group shows how many of its entries found something,
+ * or with `counts` how many rows that table has.
+ */
 export const SECTIONS = [
   {
     group: null,
@@ -61,6 +79,7 @@ export const SECTIONS = [
   },
   {
     group: "Devices",
+    counts: { table: "hosts", noun: "device" },
     items: [
       { id: "hosts", title: "All Devices" },
       { id: "services", title: "Services & Ports" },
@@ -114,6 +133,7 @@ export const SECTIONS = [
   { group: "Clients", tools: ["tcp-client", "udp-client", "websocket-client", "http-client", "mqtt-client", "pjlink-client", "stream-client", "iperf3-client", "modbus-client", "opcua-client"], icon: "client" },
   {
     group: "Analysis",
+    counts: { table: "protocols", noun: "protocol" },
     items: [
       { id: "protocols", title: "Protocols" },
       { id: "connections", title: "Connections" },

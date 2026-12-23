@@ -11,10 +11,10 @@ use avascan_core::{DhcpConfig, Engine, ScanOptions, Tools};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
-use std::io::Read;
+use std::io::{self, Read};
 use std::net::Ipv4Addr;
 use std::sync::Arc;
-use tiny_http::{Header, Method, Request, Response, Server};
+use tiny_http::{Method, Request, Server, StatusCode};
 
 const DEFAULT_LISTEN: &str = "127.0.0.1:8090";
 /// Command arguments are small; anything bigger is refused.
@@ -160,7 +160,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<String, String> 
 
 fn handle(app: &App, mut request: Request) {
     let path = request.url().split('?').next().unwrap_or("").to_string();
-    let response = match (request.method(), path.strip_prefix("/api/")) {
+    let reply = match (request.method(), path.strip_prefix("/api/")) {
         (Method::Post, Some("analyzer_pcap")) => match read_args(&mut request) {
             Ok(_) => file_response(app.engine.packets_pcap()),
             Err(message) => json_response(400, &Value::String(message)),
@@ -179,7 +179,7 @@ fn handle(app: &App, mut request: Request) {
         (Method::Get | Method::Head, None) => static_file(&path),
         _ => json_response(405, &json!("Method not allowed")),
     };
-    let _ = request.respond(response);
+    let _ = reply.send(request);
 }
 
 /// The JSON object in the body. Only `application/json` is accepted, so a web
@@ -294,36 +294,88 @@ fn to_json(value: impl Serialize) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|e| e.to_string())
 }
 
-fn json_response(status: u16, value: &Value) -> Response<std::io::Cursor<Vec<u8>>> {
-    Response::from_data(value.to_string())
-        .with_status_code(status)
-        .with_header(header("Content-Type", "application/json"))
-        .with_header(header("Cache-Control", "no-store"))
+/// An answer, written here rather than by tiny_http to close the connection
+/// after it. tiny_http can leave a new connection waiting while the ones it
+/// serves stay open, and a browser that loads the interface opens several.
+struct Reply {
+    status: u16,
+    headers: Vec<(&'static str, &'static str)>,
+    body: Vec<u8>,
+}
+
+impl Reply {
+    fn send(self, request: Request) -> io::Result<()> {
+        let head_only = *request.method() == Method::Head;
+        let mut writer = request.into_writer();
+        writer.write_all(self.head().as_bytes())?;
+        if !head_only {
+            writer.write_all(&self.body)?;
+        }
+        writer.flush()
+    }
+
+    fn head(&self) -> String {
+        let reason = StatusCode(self.status).default_reason_phrase();
+        let length = self.body.len();
+        let mut head = format!(
+            "HTTP/1.1 {} {reason}\r\nConnection: close\r\nContent-Length: {length}\r\n",
+            self.status
+        );
+        for (name, value) in &self.headers {
+            head += &format!("{name}: {value}\r\n");
+        }
+        head + "\r\n"
+    }
+}
+
+fn json_response(status: u16, value: &Value) -> Reply {
+    Reply {
+        status,
+        headers: vec![
+            ("Content-Type", "application/json"),
+            ("Cache-Control", "no-store"),
+        ],
+        body: value.to_string().into_bytes(),
+    }
 }
 
 /// A file to download, here the recorded packets.
-fn file_response(contents: Vec<u8>) -> Response<std::io::Cursor<Vec<u8>>> {
-    Response::from_data(contents)
-        .with_header(header("Content-Type", "application/vnd.tcpdump.pcap"))
-        .with_header(header("Cache-Control", "no-store"))
+fn file_response(contents: Vec<u8>) -> Reply {
+    Reply {
+        status: 200,
+        headers: vec![
+            ("Content-Type", "application/vnd.tcpdump.pcap"),
+            ("Cache-Control", "no-store"),
+        ],
+        body: contents,
+    }
 }
 
-fn static_file(path: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+fn static_file(path: &str) -> Reply {
     let name = match path.trim_start_matches('/') {
         "" => "index.html",
         name => name,
     };
     match FILES.iter().find(|(file, _, _)| *file == name) {
-        Some((file, bytes, mime)) => Response::from_data(if *file == "index.html" {
-            mark_web(bytes)
-        } else {
-            bytes.to_vec()
-        })
-        .with_header(header("Content-Type", mime))
-        .with_header(header("Cache-Control", "no-cache"))
-        .with_header(header("X-Content-Type-Options", "nosniff"))
-        .with_header(header("Referrer-Policy", "no-referrer")),
-        None => Response::from_string("Not found").with_status_code(404),
+        Some((file, bytes, mime)) => Reply {
+            status: 200,
+            headers: vec![
+                ("Content-Type", mime),
+                ("Cache-Control", "no-cache"),
+                ("X-Content-Type-Options", "nosniff"),
+                ("Referrer-Policy", "no-referrer"),
+            ],
+            body: if *file == "index.html" {
+                mark_web(bytes)
+            } else {
+                bytes.to_vec()
+            },
+        },
+        None => Reply {
+            status: 404,
+            headers: vec![("Content-Type", "text/plain")],
+            body: b"Not found".to_vec(),
+        },
     }
 }
 
@@ -336,10 +388,6 @@ fn mark_web(index: &[u8]) -> Vec<u8> {
             1,
         )
         .into_bytes()
-}
-
-fn header(name: &str, value: &str) -> Header {
-    Header::from_bytes(name, value).expect("valid header")
 }
 
 #[cfg(test)]
@@ -389,22 +437,29 @@ mod tests {
 
     #[test]
     fn serves_only_the_interface_files() {
-        assert_eq!(static_file("/").status_code().0, 200);
+        assert_eq!(static_file("/").status, 200);
         assert!(String::from_utf8(mark_web(FILES[0].1))
             .unwrap()
             .contains("avascan-backend"));
-        assert_eq!(static_file("/app.js").status_code().0, 200);
-        assert_eq!(static_file("/apps.js").status_code().0, 200);
-        assert_eq!(static_file("/opcua.js").status_code().0, 200);
+        assert_eq!(static_file("/app.js").status, 200);
+        assert_eq!(static_file("/apps.js").status, 200);
+        assert_eq!(static_file("/opcua.js").status, 200);
         // Every module the interface imports is there.
         for (_, bytes, _) in FILES.iter().filter(|(name, ..)| name.ends_with(".js")) {
             for import in String::from_utf8_lossy(bytes).split("from \"./").skip(1) {
                 let name = import.split('"').next().unwrap();
-                assert_eq!(static_file(name).status_code().0, 200, "{name}");
+                assert_eq!(static_file(name).status, 200, "{name}");
             }
         }
-        assert_eq!(static_file("/preview.js").status_code().0, 404);
-        assert_eq!(static_file("/../Cargo.toml").status_code().0, 404);
+        assert_eq!(static_file("/preview.js").status, 404);
+        assert_eq!(static_file("/../Cargo.toml").status, 404);
+    }
+
+    #[test]
+    fn closes_the_connection_after_an_answer() {
+        let head = json_response(400, &json!("no")).head();
+        assert!(head.starts_with("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n"));
+        assert!(head.contains("Content-Length: 4\r\n") && head.ends_with("\r\n\r\n"));
     }
 
     #[test]
