@@ -49,16 +49,16 @@ const SNAPSHOT = {
       [["Warning", "Waiting for DHCP", "DIO-2-Rack (00:1d:c1:9f:00:12)", "No DHCP server answers this device", "Check the DHCP server and the port's VLAN, or give the device a fixed address", "4s ago"]],
       [["Info", "Spanning tree root", "32768 · 00:1b:21:aa:00:01", "Root bridge of this segment", "", "12m ago"]],
     ]),
-    t("hosts", "Devices", ["IP Address", "MAC Address", "Manufacturer", "Name", "Status", "Open Ports", "Found Via", "Known As", "Last Seen"], [
-      [["192.168.10.1", "a4:91:b1:20:11:01", "Cisco Systems, Inc", "core-sw01", "Online", "22, 80, 443", "ARP, LLDP, Port scan, SNMP", "core-sw01 (LLDP, SNMP)", "2s"], false, [web("192.168.10.1"), ssh("192.168.10.1")]],
-      [["192.168.10.31", "00:1d:c1:4a:0b:21", "Audinate Pty L", "Stagebox-A", "Online", "80", "Dante, PTP, mDNS", "Stagebox-A (mDNS, Dante)", "1s"], false, [web("192.168.10.31")]],
-      [["192.168.10.32", "00:1d:c1:4a:0b:22", "Audinate Pty L", "Stagebox-B", "Online", "80", "Dante, mDNS", "Stagebox-B (mDNS, Dante)", "1s"], false, [web("192.168.10.32")]],
-      [["192.168.10.40", "00:0e:dd:61:7f:02", "Shure Inc", "ULXD4Q-RX1", "Online", "80, 2202", "Dante, mDNS, Shure Control", "ULXD4Q-RX1 (mDNS, DHCP, Dante)", "3s"], false, [web("192.168.10.40")]],
-      [["192.168.10.55", "f0:ad:4e:10:aa:05", "Meinberg", "gm-meinberg", "Online", "22, 443", "PTP, SAP", "gm-meinberg (DNS)", "1s"], false, [{ label: "Open Web Interface", url: "https://192.168.10.55:443" }, ssh("192.168.10.55")]],
-      [["192.168.10.70", "00:60:74:01:22:33", "QSC AG", "Core-110f", "Online", "80, 1710", "Q-SYS Discovery, Port scan", "Core-110f (Q-SYS)", "1s"], false, [web("192.168.10.70")]],
+    t("hosts", "Devices", ["IP Address", "MAC Address", "Manufacturer", "Name", "Status", "Services", "Found Via", "Known As", "Last Seen"], [
+      [["192.168.10.1", "a4:91:b1:20:11:01", "Cisco Systems, Inc", "core-sw01", "Online", "SSH 22, HTTP 80, HTTPS 443", "ARP, LLDP, Port scan, SNMP", "core-sw01 (LLDP, SNMP)", "2s"], false, [web("192.168.10.1"), ssh("192.168.10.1")]],
+      [["192.168.10.31", "00:1d:c1:4a:0b:21", "Audinate Pty L", "Stagebox-A", "Online", "HTTP 80", "Dante, PTP, mDNS", "Stagebox-A (mDNS, Dante)", "1s"], false, [web("192.168.10.31")]],
+      [["192.168.10.32", "00:1d:c1:4a:0b:22", "Audinate Pty L", "Stagebox-B", "Online", "HTTP 80", "Dante, mDNS", "Stagebox-B (mDNS, Dante)", "1s"], false, [web("192.168.10.32")]],
+      [["192.168.10.40", "00:0e:dd:61:7f:02", "Shure Inc", "ULXD4Q-RX1", "Online", "HTTP 80, Shure Control 2202", "Dante, mDNS, Shure Control", "ULXD4Q-RX1 (mDNS, DHCP, Dante)", "3s"], false, [web("192.168.10.40")]],
+      [["192.168.10.55", "f0:ad:4e:10:aa:05", "Meinberg", "gm-meinberg", "Online", "SSH 22, NTP 123, HTTPS 443", "PTP, SAP", "gm-meinberg (DNS)", "1s"], false, [{ label: "Open Web Interface", url: "https://192.168.10.55:443" }, ssh("192.168.10.55")]],
+      [["192.168.10.70", "00:60:74:01:22:33", "QSC AG", "Core-110f", "Online", "HTTP 80, Q-SYS QRC 1710", "Q-SYS Discovery, Port scan", "Core-110f (Q-SYS)", "1s"], false, [web("192.168.10.70")]],
       [["192.168.10.80", "00:50:c2:aa:01:80", "MA Lighting", "grandMA3-node", "Offline", "", "Art-Net, sACN", "grandMA3-node (Art-Net, sACN)", "6m"]],
-      [["192.168.10.91", "3c:ec:ef:12:44:9b", "Super Micro Computer, Inc.", "VMIX-PC", "Online", "22, 5900, 8000", "NDI, NetBIOS, Port scan", "VMIX-PC (NetBIOS, NDI)", "1s"], false, [web("192.168.10.91", 8000), ssh("192.168.10.91"), vnc("192.168.10.91")]],
-      [["192.168.10.93", "9c:8e:cd:20:41:7a", "Amcrest Technologies", "Lobby Display", "Online", "80", "ARP, UPnP", "Lobby Display (UPnP)", "2s"], false, [web("192.168.10.93")]],
+      [["192.168.10.91", "3c:ec:ef:12:44:9b", "Super Micro Computer, Inc.", "VMIX-PC", "Online", "SSH 22, VNC 5900, HTTP 8000", "NDI, NetBIOS, Port scan", "VMIX-PC (NetBIOS, NDI)", "1s"], false, [web("192.168.10.91", 8000), ssh("192.168.10.91"), vnc("192.168.10.91")]],
+      [["192.168.10.93", "9c:8e:cd:20:41:7a", "Amcrest Technologies", "Lobby Display", "Online", "HTTP 80", "ARP, UPnP", "Lobby Display (UPnP)", "2s"], false, [web("192.168.10.93")]],
       [["169.254.12.7", "00:1d:c1:9f:00:12", "Audinate Pty L", "Audinate device", "Online", "", "Link-local", "", "4s"]],
     ]),
     t("services", "Services & Ports", ["IP Address", "Name", "Port", "Service", "Details", "Last Seen"], [
@@ -66,6 +66,7 @@ const SNAPSHOT = {
       [["192.168.10.1", "core-sw01", "80", "HTTP", "Cisco Web UI — HTTP 302", "2m"], false, [web("192.168.10.1")]],
       [["192.168.10.31", "Stagebox-A", "80", "HTTP", "DIO-32 Device Manager — lighttpd — HTTP 200", "2m"], false, [web("192.168.10.31")]],
       [["192.168.10.40", "ULXD4Q-RX1", "2202", "Shure Control", "", "2m"]],
+      [["192.168.10.55", "gm-meinberg", "123", "NTP", "Stratum 1, reference GPS", "2m"]],
       [["192.168.10.70", "Core-110f", "1710", "Q-SYS QRC", "", "2m"]],
       [["192.168.10.91", "VMIX-PC", "8000", "HTTP", "vMix Web Controller — HTTP 200", "2m"], false, [web("192.168.10.91", 8000)]],
       [["192.168.10.91", "VMIX-PC", "5900", "VNC", "", "2m"], false, [vnc("192.168.10.91")]],
@@ -214,8 +215,8 @@ const TOOL_LOG = [
   ["modbus-client", "out", "192.168.10.60:502", "FC5 Write coils 4 = 1 (unit 1)", ""],
   ["modbus-client", "in", "192.168.10.60:502", "Written", ""],
   ["ntp-client", "info", "", "Searching for servers on en0 — 192.168.10.5/24", ""],
-  ["ntp-client", "info", "192.168.10.20", "NTP server found", ""],
-  ["ntp-client", "in", "192.168.10.20", "Clock +1.284 ms from this computer's, round trip 0.412 ms, stratum 1, reference GPS", ""],
+  ["ntp-client", "info", "192.168.10.55", "NTP server found", ""],
+  ["ntp-client", "in", "192.168.10.55", "Clock +1.284 ms from this computer's, round trip 0.412 ms. Stratum 1, reference GPS", ""],
   ["stream-client", "info", "rtsp://192.168.10.60/stream1", "Media is arriving", ""],
   ["stream-client", "in", "rtsp://192.168.10.60/stream1", "Carries H264 video, AAC/48000/2 audio", ""],
   ["stream-client", "in", "rtsp://192.168.10.60/stream1", "8.12 Mb/s, 4310 packets, none lost", ""],
@@ -224,7 +225,7 @@ const TOOL_LOG = [
 const running = new Map([
   ["mqtt-broker", { kind: "mqtt-broker", port: 1883, host: "", folder: "", peers: ["192.168.10.40:51522"] }],
   ["modbus-client", { kind: "modbus-client", port: 502, host: "192.168.10.60", folder: "", peers: ["192.168.10.60:502"] }],
-  ["ntp-client", { kind: "ntp-client", port: 123, host: "pool.ntp.org", folder: "", peers: ["192.168.10.1:123", "192.168.10.20:123", "203.0.113.7:123"] }],
+  ["ntp-client", { kind: "ntp-client", port: 123, host: "pool.ntp.org", folder: "", peers: ["192.168.10.1:123", "192.168.10.55:123", "203.0.113.7:123"] }],
   ["opcua-client", { kind: "opcua-client", port: 4840, host: "192.168.10.70", folder: "", peers: [] }],
 ]);
 
@@ -232,7 +233,7 @@ const running = new Map([
 const ntpServers = () =>
   [
     ["192.168.10.1", "", "unsynchronized", -3412.6, 0.88, 5, "127.127.1.0"],
-    ["192.168.10.20", "", "ok", 1.284, 0.412, 1, "GPS"],
+    ["192.168.10.55", "", "ok", 1.284, 0.412, 1, "GPS"],
     ["192.168.10.31", "", "silent"],
     ["203.0.113.7", "pool.ntp.org", "ok", 2.071, 14.92, 2, "198.51.100.4"],
   ].map(([address, name, status, offset, roundTrip, stratum, reference]) => ({

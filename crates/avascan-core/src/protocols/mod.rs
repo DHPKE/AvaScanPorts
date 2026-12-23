@@ -13,6 +13,7 @@ pub mod live;
 pub mod lldp;
 pub mod media;
 pub mod netbios;
+pub mod ntp;
 pub mod osc;
 pub mod psn;
 pub mod ptp;

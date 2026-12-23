@@ -4,6 +4,7 @@ use crate::names::Names;
 use crate::protocols::ptp::{GrandmasterInfo, Version};
 use crate::protocols::{clx, psn};
 use crate::util::{ago, bitrate, count, hex_colon, join, size, timeticks};
+use crate::workers::ports::service_name;
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -121,7 +122,7 @@ impl Row for Host {
         "Manufacturer",
         "Name",
         "Status",
-        "Open Ports",
+        "Services",
         "Found Via",
         "Known As",
         "Last Seen",
@@ -138,7 +139,11 @@ impl Row for Host {
             self.manufacturer().to_string(),
             self.display_name(),
             status.to_string(),
-            join(&self.open_ports),
+            join(
+                self.open_ports
+                    .iter()
+                    .map(|&p| format!("{} {p}", service_name(p))),
+            ),
             join(&self.sources),
             self.names.describe(),
             ago(now - self.last_seen()),
@@ -149,7 +154,7 @@ impl Row for Host {
     }
 }
 
-/// An open TCP port on a host, with what answered on it.
+/// An open port on a host, with what answered on it.
 #[derive(Debug, Clone)]
 pub struct Service {
     pub ip: Ipv4Addr,

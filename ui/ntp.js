@@ -1,6 +1,6 @@
 // NTP client: the servers it knows, with their clocks running between answers.
 
-import { escapeHtml, isIp, patch } from "./dom.js";
+import { escapeHtml, patch } from "./dom.js";
 
 const KIND = "ntp-client";
 const TICK_MS = 200;
@@ -78,7 +78,7 @@ function rowHtml(server) {
   const known = status === "ok" || status === "unsynchronized";
   const now = known && new Date(time + performance.now() - askedAt);
   const cells = [
-    name && !isIp(name) ? name : env.deviceName(address),
+    env.deviceName(address) || name || "No name",
     address,
     known ? localTime(now) : "",
     known ? now.toISOString().slice(11, 19) : "",

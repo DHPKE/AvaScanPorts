@@ -87,7 +87,7 @@ fn answers(ip: Ipv4Addr) -> bool {
 }
 
 /// Reads the operating system's IPv4 neighbor cache.
-fn neighbor_table(iface: &NetInterface) -> Vec<(Ipv4Addr, [u8; 6])> {
+pub fn neighbor_table(iface: &NetInterface) -> Vec<(Ipv4Addr, [u8; 6])> {
     #[cfg(target_os = "linux")]
     let text = std::fs::read_to_string("/proc/net/arp").unwrap_or_default();
     #[cfg(not(target_os = "linux"))]

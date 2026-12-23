@@ -1,10 +1,11 @@
 //! Finds out what devices are called: from the DNS server, and by asking the
 //! devices themselves over NetBIOS, mDNS, LLMNR and UPnP.
 
-use super::Ctx;
+use super::{hosts, Ctx};
 use crate::names::NameSource;
-use crate::net::{self, DeviceHttp};
+use crate::net::{self, DeviceHttp, NetInterface};
 use crate::protocols::{dns, netbios, ssdp};
+use crate::records::Host;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
@@ -16,6 +17,8 @@ const ASK_NAMELESS_AFTER: Duration = Duration::from_secs(60);
 const ASK_AFTER: Duration = Duration::from_secs(300);
 const SEARCH_INTERVAL: Duration = Duration::from_secs(120);
 const RESPONSE_WINDOW: Duration = Duration::from_secs(3);
+/// Wait for the answers when a single device is asked.
+const LOOKUP_WINDOW: Duration = Duration::from_secs(1);
 const READ_TIMEOUT: Duration = Duration::from_millis(200);
 /// Identifies our questions, so stray answers are not taken for ours.
 const QUERY_ID: u16 = 0x4156;
@@ -92,6 +95,44 @@ pub fn ask(ctx: Ctx) {
         }
         if !ctx.sleep(REFRESH) {
             return;
+        }
+    }
+}
+
+/// What the device at `ip` is called, outside a scan: asks DNS, then the device
+/// itself if it is on one of `networks`, or else tells who made it. May be empty.
+pub fn look_up(ip: Ipv4Addr, networks: &[NetInterface]) -> String {
+    let mut host = Host::new(ip);
+    if let Ok(name) = dns_lookup::lookup_addr(&IpAddr::V4(ip)) {
+        host.names.learn(ip, NameSource::Dns, &name);
+    }
+    let network = networks.iter().find(|n| n.is_neighbor(ip));
+    if let Some(iface) = network.filter(|_| host.names.best().is_none()) {
+        ask_one(&mut host, iface);
+        host.mac = hosts::neighbor_table(iface)
+            .into_iter()
+            .find_map(|(neighbor, mac)| (neighbor == ip).then_some(mac));
+    }
+    host.display_name()
+}
+
+/// Asks one device for its names.
+fn ask_one(host: &mut Host, iface: &NetInterface) {
+    let Ok(socket) = net::query_socket(iface.ipv4, READ_TIMEOUT) else {
+        return;
+    };
+    send_questions(&socket, host.ip);
+    let mut buf = [0u8; 4096];
+    let deadline = Instant::now() + LOOKUP_WINDOW;
+    while Instant::now() < deadline {
+        let Ok((len, SocketAddr::V4(from))) = socket.recv_from(&mut buf) else {
+            continue;
+        };
+        if *from.ip() != host.ip {
+            continue;
+        }
+        if let Some((source, name)) = name_in(&buf[..len], from.port(), host.ip) {
+            host.names.learn(host.ip, source, &name);
         }
     }
 }
