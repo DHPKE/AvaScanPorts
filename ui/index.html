@@ -9,15 +9,15 @@
   <script type="module" src="app.js"></script>
 </head>
 <body>
-  <div class="window">
-    <aside class="sidebar">
+  <div id="window" class="window">
+    <aside id="sidebar" class="sidebar">
       <div class="sidebar-header" data-tauri-drag-region>
         <div class="brand" data-tauri-drag-region>
           <img src="icon.png" alt="" class="brand-icon">
           <span class="brand-name">AvaScan</span>
         </div>
       </div>
-      <div class="search sidebar-search" title="Find a section">
+      <div class="search sidebar-search" title="Find a section (Ctrl+K or ⌘K)">
         <svg class="symbol" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg>
         <input id="nav-search" type="search" placeholder="Search" spellcheck="false" autocomplete="off" aria-label="Search sections">
       </div>
@@ -28,62 +28,73 @@
       </footer>
     </aside>
 
+    <div id="nav-backdrop" class="nav-backdrop"></div>
+
     <main class="content">
       <header class="toolbar" data-tauri-drag-region>
+        <button id="nav-toggle" class="icon-button nav-toggle" title="Sections" aria-label="Sections" aria-controls="sidebar" aria-expanded="false">
+          <svg class="symbol" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
         <div class="toolbar-title" data-tauri-drag-region>
           <h1 id="view-title">Overview</h1>
           <span id="view-subtitle" class="subtitle"></span>
         </div>
         <div class="toolbar-items">
-          <label class="popup" title="Network interface">
-            <svg class="symbol" viewBox="0 0 24 24"><path d="M4 7h16v10H4zM8 17v3m8-3v3M7 20h10"/></svg>
-            <select id="interface"></select>
-          </label>
-          <div class="search" title="Filter rows">
+          <div class="search" title="Filter rows (Ctrl+F or ⌘F)">
             <svg class="symbol" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg>
-            <input id="filter" type="search" placeholder="Filter" spellcheck="false" autocomplete="off">
+            <input id="filter" type="search" placeholder="Filter" spellcheck="false" autocomplete="off" aria-label="Filter rows">
           </div>
-          <button id="clear" class="icon-button" title="Clear results">
+          <button id="export" class="icon-button" title="Export these rows as CSV" aria-label="Export these rows as CSV">
+            <svg class="symbol" viewBox="0 0 24 24"><path d="M12 15V4m-4 4 4-4 4 4M5 13v6h14v-6"/></svg>
+          </button>
+          <button id="clear" class="icon-button" title="Clear all results" aria-label="Clear all results">
             <svg class="symbol" viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2m-7 0 1 13h8l1-13"/></svg>
           </button>
-          <button id="settings" class="icon-button" title="Settings">
+          <label class="popup" title="Network interface">
+            <svg class="symbol" viewBox="0 0 24 24"><path d="M4 7h16v10H4zM8 17v3m8-3v3M7 20h10"/></svg>
+            <select id="interface" aria-label="Network interface"></select>
+            <svg class="symbol" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+          </label>
+          <button id="settings" class="icon-button" title="Settings (Ctrl+, or ⌘,)" aria-label="Settings">
             <svg class="symbol" viewBox="0 0 24 24"><path d="M4 7h10m4 0h2M4 17h4m4 0h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
           </button>
           <button id="scan" class="button primary">Start Scan</button>
         </div>
       </header>
 
-      <section id="view" class="view"></section>
+      <div id="connection" class="connection" role="alert" hidden></div>
+      <section id="view" class="view" tabindex="-1" aria-labelledby="view-title"></section>
       <div id="toast" class="toast" role="alert" hidden></div>
     </main>
 
-    <aside id="inspector" class="inspector" hidden>
+    <aside id="inspector" class="inspector" aria-labelledby="inspector-title" hidden>
       <header class="inspector-header">
         <h2 id="inspector-title">Details</h2>
-        <button id="inspector-close" class="icon-button" title="Close">
+        <button id="inspector-close" class="icon-button" title="Close (Esc)" aria-label="Close details">
           <svg class="symbol" viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17"/></svg>
         </button>
       </header>
-      <dl id="inspector-body" class="inspector-body"></dl>
+      <div id="inspector-body" class="inspector-body"></div>
     </aside>
   </div>
 
-  <dialog id="options" class="sheet">
+  <dialog id="options" class="sheet" aria-labelledby="options-title">
     <form method="dialog">
-      <h2>Settings</h2>
+      <h2 id="options-title">Settings</h2>
+      <p id="opt-note" class="footnote sheet-note" hidden>A scan is running. Changes to active probing and SNMP apply to the next scan.</p>
       <div class="form-row">
         <div>
           <div class="label">Active probing</div>
           <div class="footnote">Sweep the subnet, send ArtPoll, query SNMP, ask projectors for their state and devices for their names. Turn off to only listen.</div>
         </div>
-        <label class="switch"><input id="opt-active" type="checkbox" checked><span></span></label>
+        <label class="switch"><input id="opt-active" type="checkbox" role="switch" aria-label="Active probing" checked><span></span></label>
       </div>
       <div class="form-row">
         <div>
           <div class="label">SNMP community</div>
           <div class="footnote">SNMPv2c read community used for MIB-II queries.</div>
         </div>
-        <input id="opt-community" class="text-field" value="public" spellcheck="false">
+        <input id="opt-community" class="text-field" value="public" spellcheck="false" aria-label="SNMP community">
       </div>
       <div class="form-row">
         <div>
@@ -117,29 +128,40 @@
       <button id="dhcp-toggle" class="button primary">Start Server</button>
       <span id="dhcp-status" class="footnote"></span>
     </div>
-    <p class="footnote tool-hint">Hands out addresses to devices waiting for DHCP. Only run it on networks without a DHCP server. Requests show up under Infrastructure › DHCP.</p>
+    <p class="footnote tool-hint">Hands out addresses to devices waiting for DHCP. Only run it on networks without a DHCP server; a scan shows whether one answers. Requests show up under Infrastructure › DHCP.</p>
+    <div id="dhcp-warning" class="banner" role="alert" hidden>
+      <svg class="symbol" viewBox="0 0 24 24"><path d="M12 3 2 20h20L12 3zM12 10v4M12 17h.01"/></svg>
+      <span id="dhcp-warning-text"></span>
+      <button id="dhcp-cancel" class="button">Cancel</button>
+      <button id="dhcp-anyway" class="button destructive">Start Anyway</button>
+    </div>
     <div class="form-grid">
       <label for="dhcp-interface">Network interface</label>
       <select id="dhcp-interface" class="text-field wide"></select>
       <label for="dhcp-server-ip">Server address</label>
-      <input id="dhcp-server-ip" class="text-field" spellcheck="false">
+      <input id="dhcp-server-ip" aria-describedby="dhcp-server-ip-error" class="text-field" spellcheck="false">
+      <span id="dhcp-server-ip-error" class="field-error"></span>
       <label for="dhcp-prefix">Subnet size</label>
       <select id="dhcp-prefix" class="text-field wide"></select>
-      <label for="dhcp-pool-start">Pool</label>
+      <label for="dhcp-pool-start">Address pool</label>
       <div class="field-pair">
-        <input id="dhcp-pool-start" class="text-field" spellcheck="false">
+        <input id="dhcp-pool-start" aria-describedby="dhcp-pool-error" class="text-field" spellcheck="false">
         <span class="footnote">to</span>
-        <input id="dhcp-pool-end" class="text-field" spellcheck="false">
+        <input id="dhcp-pool-end" aria-label="End of the pool" aria-describedby="dhcp-pool-error" class="text-field" spellcheck="false">
       </div>
+      <span id="dhcp-pool-error" class="field-error"></span>
       <label for="dhcp-router">Router</label>
-      <input id="dhcp-router" class="text-field" placeholder="None" spellcheck="false">
+      <input id="dhcp-router" aria-describedby="dhcp-router-error" class="text-field" placeholder="None" spellcheck="false">
+      <span id="dhcp-router-error" class="field-error"></span>
       <label for="dhcp-dns">DNS server</label>
-      <input id="dhcp-dns" class="text-field" placeholder="None" spellcheck="false">
+      <input id="dhcp-dns" aria-describedby="dhcp-dns-error" class="text-field" placeholder="None" spellcheck="false">
+      <span id="dhcp-dns-error" class="field-error"></span>
       <label for="dhcp-lease">Lease time</label>
       <div class="field-pair">
-        <input id="dhcp-lease" class="text-field narrow" type="number" min="1" value="60">
+        <input id="dhcp-lease" aria-describedby="dhcp-lease-error" class="text-field narrow" type="number" min="1" value="60">
         <span class="footnote">minutes</span>
       </div>
+      <span id="dhcp-lease-error" class="field-error"></span>
     </div>
     <div class="tool-section">
       <h2>Devices on This Network</h2>

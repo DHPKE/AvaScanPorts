@@ -2,7 +2,7 @@
 
 use crate::analyzer::{PacketDetail, PacketList, Query};
 use crate::dhcp_server::{DhcpConfig, DhcpServer};
-use crate::inventory::{Inventory, Table};
+use crate::inventory::{Inventory, State, Table};
 use crate::net::{self, NetInterface};
 use crate::protocols::snmp::MAX_COMMUNITY;
 use crate::workers::{self, Ctx};
@@ -41,6 +41,8 @@ pub struct Snapshot {
     pub capture_status: String,
     /// Settings of the running DHCP server, if one is running.
     pub dhcp: Option<DhcpConfig>,
+    /// DHCP servers seen answering, ours included.
+    pub dhcp_servers: Vec<Ipv4Addr>,
     pub tables: Vec<Table>,
 }
 
@@ -56,6 +58,8 @@ pub struct Engine {
     inventory: Arc<Inventory>,
     session: Mutex<Option<Session>>,
     dhcp: Mutex<Option<DhcpServer>>,
+    /// The results cleared last, for undo.
+    cleared: Mutex<Option<State>>,
 }
 
 impl Engine {
@@ -105,9 +109,17 @@ impl Engine {
         std::thread::spawn(move || session.handles.into_iter().for_each(|h| drop(h.join())));
     }
 
-    /// Forgets all results.
+    /// Clears all results; [`Engine::restore`] brings them back.
     pub fn clear(&self) {
-        self.inventory.lock().clear();
+        let results = self.inventory.lock().clear();
+        *lock(&self.cleared) = Some(results);
+    }
+
+    /// Brings back the results cleared last, in place of what was found since.
+    pub fn restore(&self) {
+        if let Some(results) = lock(&self.cleared).take() {
+            self.inventory.lock().replace(results);
+        }
     }
 
     /// Renders the current state.
@@ -122,14 +134,19 @@ impl Engine {
             .or(interface.as_ref().map(|i| (i.ipv4, i.prefix)));
         let mut tables = self.inventory.tables();
         tables.extend(network.map(|(ip, prefix)| self.inventory.network_table(ip, prefix)));
+        // Capture ends with the scan; only why it cannot work is worth showing after that.
+        let capture_status = Some(self.inventory.capture_status())
+            .filter(|status| session.is_some() || status.starts_with("Unavailable"))
+            .unwrap_or_default();
         Snapshot {
             scanning: session.is_some(),
             interface,
             elapsed_secs: session
                 .as_ref()
                 .map_or(0, |s| s.started.elapsed().as_secs()),
-            capture_status: self.inventory.capture_status(),
+            capture_status,
             dhcp,
+            dhcp_servers: self.inventory.dhcp_servers(),
             tables,
         }
     }
@@ -155,6 +172,11 @@ impl Engine {
     /// The newest recorded packets matching `query`.
     pub fn packets(&self, query: &Query) -> PacketList {
         self.inventory.analyzer.list(query)
+    }
+
+    /// The recorded packets as a pcap file.
+    pub fn packets_pcap(&self) -> Vec<u8> {
+        self.inventory.analyzer.pcap()
     }
 
     /// One recorded packet, decoded.

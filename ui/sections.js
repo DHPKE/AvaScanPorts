@@ -29,6 +29,17 @@ export const ICONS = {
   "ableton-link": icon("M9 15l6-6M8 11l-2 2a4 4 0 0 0 5 5l2-2M16 13l2-2a4 4 0 0 0-5-5l-2 2"),
   oscquery: icon("M4 6h6M4 12h10M4 18h6M14 6h6M18 12h2M14 18h6"),
   clx: icon("M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"),
+  audio: icon("M4 9v6h4l5 4V5L8 9zM16.5 9a4 4 0 0 1 0 6M19 6.5a8 8 0 0 1 0 11"),
+  light: icon("M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5.9 1.2.9 2.1h5.2c0-.9.3-1.6.9-2.1A6 6 0 0 0 12 3z"),
+  control: icon("M5 4v6m0 4v6M12 4v2m0 4v10M19 4v9m0 4v3M3 12h4M10 8h4M17 15h4"),
+  play: icon("M7 5l11 7-11 7z"),
+  keys: icon("M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"),
+  back: icon("m14 6-6 6 6 6"),
+  sort: icon("m7 14 5-5 5 5"),
+  in: icon("M19 12H5m6-6-6 6 6 6"),
+  out: icon("M5 12h14m-6-6 6 6-6 6"),
+  info: icon("M12 12h.01"),
+  error: icon("M12 5v9M12 18.5h.01"),
   vendors: icon("M4 8l8-4 8 4-8 4zM4 12l8 4 8-4M4 16l8 4 8-4"),
   dhcp: icon("M12 3v4M12 17v4M3 12h4M17 12h4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"),
   link: icon("M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"),
@@ -45,14 +56,14 @@ export const SECTIONS = [
     group: null,
     items: [
       { id: "overview", title: "Overview" },
-      { id: "issues", title: "Issues", primary: "Problem" },
+      { id: "issues", title: "Issues" },
     ],
   },
   {
     group: "Devices",
     items: [
       { id: "hosts", title: "All Devices" },
-      { id: "services", title: "Services & Ports", groupBy: "IP Address", groupLabel: "Name" },
+      { id: "services", title: "Services & Ports" },
       { id: "dante", title: "Dante" },
       { id: "nmos", title: "NMOS" },
       { id: "artnet", title: "Art-Net" },
@@ -72,15 +83,15 @@ export const SECTIONS = [
     ],
   },
   // One item per vendor protocol table the engine sends (ids "vendor-…").
-  { group: "Vendor Protocols", tablePrefix: "vendor-", icon: "vendors" },
+  { group: "Vendor Protocols", tablePrefix: "vendor-" },
   {
     group: "Media & Timing",
     items: [
       { id: "live-streams", title: "Live Streams" },
       { id: "streams", title: "AES67 / SAP" },
-      { id: "ptp", title: "PTP Clocks", primary: "Clock ID" },
+      { id: "ptp", title: "PTP Clocks" },
       { id: "universes", title: "DMX Universes" },
-      { id: "mdns", title: "mDNS Services", groupBy: "Address", groupLabel: "Host" },
+      { id: "mdns", title: "mDNS Services" },
     ],
   },
   {
@@ -111,21 +122,40 @@ export const SECTIONS = [
   },
 ];
 
-/** Dashboard tiles: table id plus an optional row filter. */
-export const TILES = [
-  { id: "issues", title: "Issues", count: (t) => t.rows.filter((r) => cell(t, r, "Severity") !== "Info").length },
+/** Icons of the vendor protocols, by what the devices do; the others share one. */
+export const VENDOR_ICONS = {
+  "vendor-qsys": "audio",
+  "vendor-avdecc": "audio",
+  "vendor-hiqnet": "audio",
+  "vendor-livewire": "audio",
+  "vendor-shure": "audio",
+  "vendor-bose": "audio",
+  "vendor-dlive": "audio",
+  "vendor-yamaha": "audio",
+  "vendor-kinet": "light",
+  "vendor-prodjlink": "clx",
+  "vendor-tcnet": "clx",
+  "vendor-crestron": "control",
+  "vendor-amx": "control",
+  "vendor-watchout": "ndi",
+  "vendor-qlab": "play",
+  "vendor-streamdeck": "keys",
+};
+
+/** The counts on the overview: table id, label, and which rows count if not all. */
+export const COUNTS = [
   { id: "hosts", title: "Devices" },
+  { id: "services", title: "Open Services" },
   { id: "dante", title: "Dante" },
   { id: "nmos", title: "NMOS" },
   { id: "streams", title: "AES67 Streams" },
   { id: "live-streams", title: "Live Streams" },
-  { id: "ptp", title: "PTP Masters", count: (t) => t.rows.filter((r) => cell(t, r, "State") !== "Slave").length },
-  { id: "dhcp", title: "Waiting for DHCP", count: (t) => t.rows.filter((r) => r.highlight).length },
-  { id: "services", title: "Open Services" },
   { id: "ndi", title: "NDI Sources" },
+  { id: "ptp", title: "PTP Masters", counts: (t, r) => cell(t, r, "State") !== "Slave" },
   { id: "artnet", title: "Art-Net Nodes" },
   { id: "sacn", title: "sACN Sources" },
   { id: "projectors", title: "Projectors" },
+  { id: "dhcp", title: "Waiting for DHCP", counts: (t, r) => r.highlight },
   { id: "lldp", title: "LLDP Neighbors" },
   { id: "vlans", title: "VLANs" },
   { id: "multicast", title: "Multicast Groups" },
@@ -136,12 +166,47 @@ export function cell(table, row, column) {
   return row.cells[table.columns.indexOf(column)] ?? "";
 }
 
+// ---------- Tables ----------
+
+/** The column of link buttons, in tables whose rows can have links. */
+export const OPEN = "Open";
+
+/**
+ * How tables differ from the order the engine sends: columns to `lead` with
+ * (the Open column follows them), columns to `trail`, columns only the details
+ * show, the column that names a row, and the column to group rows by.
+ */
+const LAYOUTS = {
+  hosts: { lead: ["IP Address", "Name"], trail: ["Found Via"], detailsOnly: ["Known As"] },
+  services: { lead: ["IP Address", "Name"], groupBy: "IP Address", groupLabel: "Name" },
+  mdns: { lead: ["Address", "Host"], groupBy: "Address", groupLabel: "Host" },
+  "dhcp-network": { lead: ["IP Address", "Name"] },
+  issues: { primary: "Problem" },
+  protocols: { primary: "Protocol" },
+  events: { primary: "Message" },
+  ptp: { primary: "Clock ID" },
+};
+
+export const layoutOf = (table) => LAYOUTS[table.id] ?? {};
+
+/** The titles of the columns on show, in order. They never depend on the rows. */
+export function shownColumns(table) {
+  const { lead = [], trail = [], detailsOnly = [] } = layoutOf(table);
+  const placed = [...lead, ...trail, ...detailsOnly];
+  const others = table.columns.filter((c) => !placed.includes(c));
+  return [...lead, ...(table.opens ? [OPEN] : []), ...others, ...trail];
+}
+
 /** Columns holding addresses and identifiers render in the monospaced face. */
 export const isMonoColumn = (column) =>
   /IP|MAC|Address|ID|Grandmaster|Group|Chassis|CID|Local|Remote|Multicast|^Sources?$/.test(column);
 
-/** Smallest width of the "Open" column, in pixels. */
-export const ACTIONS_WIDTH = 270;
+/** Columns holding amounts line up on the right. */
+export const isAmountColumn = (column) =>
+  /^(Packets|Bytes|Share|Rate|Packets\/s|Avg Size|Stations|Channels|Devices|Senders|Receivers|OSC Methods|Tempo)$/.test(column);
+
+/** Columns whose value says how the row is doing; highlighted rows colour it. */
+export const isStateColumn = (column) => /^(Severity|Status|State|DHCP|Level)$/.test(column);
 
 /**
  * Smallest column widths in pixels by kind of content, first match wins; wider
@@ -149,12 +214,13 @@ export const ACTIONS_WIDTH = 270;
  * never on the rows, so columns stay put while data arrives and changes.
  */
 const COLUMN_WIDTHS = [
-  [/Description|Details|Message|TXT|Services|Open Ports|Capabilities|sysDescr|Content|Members|VLANs|Warning|Priorities|Tagged|Found Via|Seen Via|Known As|Extensions|Faults|^Stream$/, 220],
+  [/^Open$/, 286],
+  [/Description|Details|Message|TXT|Services|Capabilities|sysDescr|Content|Members|VLANs|What to Do|Tagged|Found Via|Seen Via|Extensions|Faults|^Stream$/, 220],
   [/Clock ID|Grandmaster|CID|Node ID|Session ID|Peer ID|Identifier/, 220],
-  [/MAC|Chassis|sysObjectID|^Local$|^Remote$/, 170],
-  [/IP Address|Address$|DHCP Server|Multicast|^Group$|^Sources?$|^State$|^Status$/, 130],
-  [/^(PID|VLAN|Universe|Domain|Steps|Channels|Share|Level|ESTA|API|Version)$/, 70],
-  [/^(Port|OSC Port|Deck|Number|Length|Transport|OSC Methods|PJLink Class|Last Asked|Priority( \d)?|Native VLAN|QinQ Inner|Packets|Packets\/s|Bytes|Rate|Avg Size|Devices|Senders|Receivers|Stations|Universes|Severity|Class|Protocol|Role|Uptime|Since|Last Seen|Time|Packet Time|Accuracy)$/, 90],
+  [/MAC|Chassis|sysObjectID|^Local$|^Remote$/, 160],
+  [/IP Address|Address$|DHCP Server|Multicast|^Group$|^Sources?$|^State$/, 140],
+  [/^(PID|VLAN|Universe|Domain|Steps|Channels|Share|Level|ESTA|API|Version)$/, 80],
+  [/^(Port|OSC Port|Deck|Number|Length|Transport|OSC Methods|PJLink Class|Last Asked|Priority( \d)?|Native VLAN|QinQ Inner|Packets|Packets\/s|Bytes|Rate|Avg Size|Devices|Senders|Receivers|Stations|Universes|Severity|Status|Class|Protocol|Role|Uptime|Since|Last Seen|Time|Packet Time|Accuracy)$/, 100],
 ];
 const DEFAULT_COLUMN_WIDTH = 140;
 

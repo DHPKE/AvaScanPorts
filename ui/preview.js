@@ -1,11 +1,15 @@
 // Sample data so the interface can be previewed in a plain browser
 // (open ui/index.html through any static web server). Not used by the app.
 
+/** Tables whose rows can have links. */
+const OPENS = ["hosts", "services", "dhcp-network"];
+
 const t = (id, title, columns, rows) => ({
   id,
   title,
   columns,
-  rows: rows.map(([cells, highlight = false, links = []]) => ({ cells, highlight, links })),
+  opens: OPENS.includes(id),
+  rows: rows.map(([cells, highlight = false, links = []], i) => ({ key: `${id}-${i}`, cells, highlight, links })),
 });
 
 const web = (ip, port = 80) => ({ label: "Open Web Interface", url: `http://${ip}:${port}` });
@@ -37,12 +41,13 @@ const SNAPSHOT = {
   elapsedSecs: 754,
   captureStatus: "Capturing",
   dhcp: null,
+  dhcpServers: ["192.168.10.1"],
   tables: [
-    t("issues", "Issues", ["Severity", "Problem", "Subject", "Details", "Since"], [
-      [["Error", "IP address conflict", "192.168.10.40", "Answered by 00:0e:dd:61:7f:02, 00:0e:dd:61:7f:9a (or the device was replaced)", "2m ago"], true],
-      [["Warning", "No IGMP querier", "Network", "Multicast flows but no IGMP query was seen for 12m: snooping switches may flood or drop streams", "10m ago"]],
-      [["Warning", "Waiting for DHCP", "DIO-2-Rack (00:1d:c1:9f:00:12)", "No DHCP server answers this device", "4s ago"]],
-      [["Info", "Spanning tree root", "32768 · 00:1b:21:aa:00:01", "Root bridge of this segment", "12m ago"]],
+    t("issues", "Issues", ["Severity", "Problem", "Subject", "Details", "What to Do", "Since"], [
+      [["Error", "IP address conflict", "192.168.10.40", "Answered by 00:0e:dd:61:7f:02, 00:0e:dd:61:7f:9a (or the device was replaced)", "Find both devices by MAC address and give one of them another address", "2m ago"], true],
+      [["Warning", "No IGMP querier", "Network", "Multicast flows but no IGMP query was seen for 12m: snooping switches may flood or drop streams", "Turn on the IGMP querier on one switch of this VLAN", "10m ago"]],
+      [["Warning", "Waiting for DHCP", "DIO-2-Rack (00:1d:c1:9f:00:12)", "No DHCP server answers this device", "Check the DHCP server and the port's VLAN, or give the device a fixed address", "4s ago"]],
+      [["Info", "Spanning tree root", "32768 · 00:1b:21:aa:00:01", "Root bridge of this segment", "", "12m ago"]],
     ]),
     t("hosts", "Devices", ["IP Address", "MAC Address", "Manufacturer", "Name", "Status", "Open Ports", "Found Via", "Known As", "Last Seen"], [
       [["192.168.10.1", "a4:91:b1:20:11:01", "Cisco Systems, Inc", "core-sw01", "Online", "22, 80, 443", "ARP, LLDP, Port scan, SNMP", "core-sw01 (LLDP, SNMP)", "2s"], false, [web("192.168.10.1"), ssh("192.168.10.1")]],
@@ -107,8 +112,8 @@ const SNAPSHOT = {
       [["grandMA3 onPC", "192.168.10.80", "6f3c1e10-0a3b-4c2d-9e8f-1a2b3c4d5e6f", "1, 2, 3, 4", "100", "0s"]],
     ]),
     t("universes", "DMX Universes", ["Protocol", "Universe", "Source", "Packets", "Rate"], [
-      [["sACN", "1", "192.168.10.80", "17 223", "102.4 kb/s"]],
-      [["Art-Net", "0", "192.168.10.80", "16 980", "98.1 kb/s"]],
+      [["sACN", "1", "192.168.10.80", "17,223", "102.4 kb/s"]],
+      [["Art-Net", "0", "192.168.10.80", "16,980", "98.1 kb/s"]],
     ]),
     t("omt", "OMT", ["Source", "Machine", "IP Address", "Port", "Last Seen"], [
       [["Stage camera", "VMIX-PC", "192.168.10.91", "6400", "3s"]],
@@ -155,24 +160,24 @@ const SNAPSHOT = {
       [["192.168.10.1", "core-sw01", "Cisco IOS Software, C9300", "1.3.6.1.4.1.9.1.2494", "41d 07h 12m", "noc@example.com", "FOH Rack"]],
     ]),
     t("vlans", "VLANs & Trunks", ["VLAN", "Name", "Priorities (PCP)", "Stations", "QinQ Inner", "Packets", "Rate", "Seen Via"], [
-      [["10", "Dante", "5, 7", "14", "", "1 248 112", "48.20 Mb/s", "Tagged frames, LLDP"]],
-      [["20", "Lighting", "0", "3", "", "35 120", "201.0 kb/s", "Tagged frames, LLDP"]],
+      [["10", "Dante", "5, 7", "14", "", "1,248,112", "48.20 Mb/s", "Tagged frames, LLDP"]],
+      [["20", "Lighting", "0", "3", "", "35,120", "201.0 kb/s", "Tagged frames, LLDP"]],
       [["30", "Control", "", "0", "", "0", "0 b/s", "LLDP"]],
     ]),
     t("multicast", "Multicast", ["Group", "Port", "Content", "Protocol", "Sources", "IGMP Members", "Packets/s", "Avg Size", "Rate"], [
       [["224.0.1.129", "319", "PTP control", "PTP", "192.168.10.55, 192.168.10.31", "192.168.10.40", "16", "44 B", "61.2 kb/s"]],
-      [["239.69.10.31", "5004", "AES67 / ST 2110-30 audio · L24 48000 Hz × 8 (Stage Box 1 : 32)", "RTP (AES67/ST 2110)", "192.168.10.31", "192.168.10.32", "1000", "300 B", "2.46 Mb/s"]],
-      [["239.255.32.5", "4321", "Dante audio flow", "Dante Audio", "192.168.10.32", "192.168.10.40", "1333", "868 B", "9.82 Mb/s"]],
-      [["239.100.1.1", "20000", "Video, likely ST 2110-20", "RTP (AES67/ST 2110)", "192.168.10.95", "192.168.10.96", "135000", "1240 B", "1.34 Gb/s"]],
+      [["239.69.10.31", "5004", "AES67 / ST 2110-30 audio · L24 48000 Hz × 8 (Stage Box 1 : 32)", "RTP (AES67/ST 2110)", "192.168.10.31", "192.168.10.32", "1,000", "300 B", "2.46 Mb/s"]],
+      [["239.255.32.5", "4321", "Dante audio flow", "Dante Audio", "192.168.10.32", "192.168.10.40", "1,333", "868 B", "9.82 Mb/s"]],
+      [["239.100.1.1", "20000", "Video, likely ST 2110-20", "RTP (AES67/ST 2110)", "192.168.10.95", "192.168.10.96", "135,000", "1240 B", "1.34 Gb/s"]],
       [["239.255.0.1", "5568", "sACN control", "sACN", "192.168.10.80", "", "44", "638 B", "102.4 kb/s"]],
     ]),
     t("protocols", "Protocols", ["Protocol", "Packets", "Bytes", "Share", "Rate"], [
-      [["Dante Audio", "2100000", "612000000", "61.0 %", "38.10 Mb/s"]],
-      [["RTP (AES67/ST 2110)", "754000", "260000000", "25.9 %", "9.82 Mb/s"]],
-      [["PTP", "96400", "8900000", "0.9 %", "122.4 kb/s"]],
-      [["sACN", "17223", "11000000", "1.1 %", "102.4 kb/s"]],
-      [["mDNS", "5210", "2100000", "0.2 %", "8.1 kb/s"]],
-      [["LLDP", "26", "9100", "0.0 %", "120 b/s"]],
+      [["Dante Audio", "2,100,000", "612.0 MB", "61.0 %", "38.10 Mb/s"]],
+      [["RTP (AES67/ST 2110)", "754,000", "260.0 MB", "25.9 %", "9.82 Mb/s"]],
+      [["PTP", "96,400", "8.9 MB", "0.9 %", "122.4 kb/s"]],
+      [["sACN", "17,223", "11.0 MB", "1.1 %", "102.4 kb/s"]],
+      [["mDNS", "5,210", "2.1 MB", "0.2 %", "8.1 kb/s"]],
+      [["LLDP", "26", "9.1 kB", "0.0 %", "120 b/s"]],
     ]),
     t("connections", "Connections", ["Protocol", "Local", "Remote", "State", "PID"], [
       [["TCP", "192.168.10.21:52144", "192.168.10.61:80", "ESTABLISHED", "4120"]],
@@ -290,8 +295,46 @@ function analyzerPackets({ text, problemsOnly }) {
   };
 }
 
+let toolLog = TOOL_LOG;
+let cleared = null; // the tables before the last Clear, for Undo
+
+/** Hands a file to the browser's downloads. */
+function download(name, contents) {
+  const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(new Blob([contents])), download: name });
+  link.click();
+  URL.revokeObjectURL(link.href);
+  return true;
+}
+
+function setScanning(scanning) {
+  Object.assign(SNAPSHOT, { scanning, captureStatus: scanning ? "Capturing" : "" });
+}
+
 export async function invoke(command, args) {
   switch (command) {
+    case "start_scan":
+    case "stop_scan":
+      return setScanning(command === "start_scan");
+    case "clear_results":
+      cleared = SNAPSHOT.tables;
+      SNAPSHOT.tables = cleared.map((table) => ({ ...table, rows: [] }));
+      return null;
+    case "restore_results":
+      SNAPSHOT.tables = cleared ?? SNAPSHOT.tables;
+      return null;
+    case "start_dhcp":
+      SNAPSHOT.dhcp = args.config;
+      return null;
+    case "stop_dhcp":
+      SNAPSHOT.dhcp = null;
+      return null;
+    case "save_text":
+      return download(args.name, args.text);
+    case "save_packets":
+      return download(args.name, "");
+    case "tool_clear_log":
+      toolLog = toolLog.filter((e) => e.tool !== args.kind);
+      return null;
     case "analyzer_packets":
       return analyzerPackets(args.query);
     case "analyzer_packet":
@@ -300,7 +343,7 @@ export async function invoke(command, args) {
       analyzerPaused = args.paused;
       return null;
     case "tools":
-      return { running: [...running.values()], log: TOOL_LOG.filter((e) => e.seq > args.since) };
+      return { running: [...running.values()], log: toolLog.filter((e) => e.seq > args.since) };
     case "tool_start":
       running.set(args.config.kind, { ...args.config, peers: [] });
       return null;
@@ -312,7 +355,7 @@ export async function invoke(command, args) {
     case "interfaces":
       return [SNAPSHOT.interface];
     case "snapshot":
-      return SNAPSHOT;
+      return structuredClone(SNAPSHOT);
     case "installed_apps":
       return [...APPS[args.role]];
     case "choose_app":

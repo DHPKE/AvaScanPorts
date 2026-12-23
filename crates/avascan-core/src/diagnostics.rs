@@ -116,6 +116,29 @@ impl Watch {
 /// A problem found by one check: (severity, problem, subject, details).
 type Finding = (&'static str, &'static str, String, String);
 
+/// What to do about a problem, for the person looking at it.
+pub fn advice(problem: &str) -> &'static str {
+    match problem {
+        "IP address conflict" => "Find both devices by MAC address and give one of them another address",
+        "Several DHCP servers" => "Turn off all but one DHCP server, unless they share the work on purpose",
+        "Waiting for DHCP" => "Check the DHCP server and the port's VLAN, or give the device a fixed address",
+        "DHCP address in use" => "Take the address out of the DHCP pool, or change the device that uses it",
+        "Link-local address" => "Start a DHCP server on this network, or give the device a fixed address",
+        "Several spanning tree roots" => "Check the links between the switches and their spanning tree settings",
+        "Spanning tree topology change" => "Look for a port that goes up and down; set ports to end devices as edge ports",
+        "Possible network loop" => "Look for a cable that connects switches twice, and turn on spanning tree",
+        "Broadcast storm" => "Unplug links one at a time until it stops; a loop is the usual cause",
+        "No IGMP querier" => "Turn on the IGMP querier on one switch of this VLAN",
+        "Competing PTP masters" => "Give the wanted grandmaster the lowest priority 1, and check that PTP passes the switches",
+        "Several lighting sources" => "Stop the source that is not meant to send, or set different priorities",
+        "Multicast address collision" => "Give one of the streams another multicast address",
+        "Several senders on one stream" => "Give each sender its own multicast address",
+        "Packet capture unavailable" => "Install Npcap on Windows, or run AvaScan with the rights to capture packets",
+        "Table full" => "Clear the results, or scan a smaller network",
+        _ => "",
+    }
+}
+
 /// Runs every check and updates the list of issues, keeping when each began.
 pub fn update(state: &mut State) {
     let now = Instant::now();
@@ -483,6 +506,18 @@ fn full_tables(s: &State, _: Instant) -> Vec<Finding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn found_problems_come_with_advice() {
+        let mut s = State {
+            capture_status: "Unavailable: test".into(),
+            ..State::default()
+        };
+        s.host(Ipv4Addr::new(169, 254, 1, 1), "ARP");
+        update(&mut s);
+        assert_eq!(s.issues.len(), 2);
+        assert!(s.issues.values().all(|i| !advice(i.problem).is_empty()));
+    }
 
     #[test]
     fn reports_address_conflicts_once_with_their_start() {
