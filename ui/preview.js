@@ -125,7 +125,7 @@ const SNAPSHOT = {
       [["sACN", "1", "192.168.10.80", "17,223", "102.4 kb/s"]],
       [["Art-Net", "0", "192.168.10.80", "16,980", "98.1 kb/s"]],
     ]),
-    t("omt", "OMT", ["Source", "Machine", "IP Address", "Port", "Last Seen"], [
+    t("stream-omt", "OMT Sources", ["Source", "Machine", "IP Address", "Port", "Last Seen"], [
       [["Stage camera", "VMIX-PC", "192.168.10.91", "6400", "3s"]],
     ]),
     t("live-streams", "Live Streams", STREAM_COLUMNS, STREAMS),

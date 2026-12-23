@@ -13,14 +13,7 @@ const PING: u16 = 6;
 const PONG: u16 = 7;
 
 pub fn check(address: &Address, monitor: &mut Monitor) -> io::Result<()> {
-    // rtmp://host/app/stream, where the application may contain slashes too.
-    let path = address.url.path().trim_matches('/');
-    // Some servers take the application alone.
-    let (app, stream) = path.rsplit_once('/').unwrap_or((path, ""));
-    let mut stream = stream.to_string();
-    if let Some(query) = address.url.query() {
-        stream += &format!("?{query}");
-    }
+    let (app, stream) = target(address);
     let host = address.url.host_str().unwrap_or_default();
     let port = address.url.port().unwrap_or(rtmp::PORT);
 
@@ -54,7 +47,9 @@ pub fn check(address: &Address, monitor: &mut Monitor) -> io::Result<()> {
     while monitor.running() {
         let message = session.receive()?;
         match message.kind {
-            kind::COMMAND => session.answer(&stream, &rtmp::values(&message.body), monitor)?,
+            kind::COMMAND => session
+                .answer(&stream, &rtmp::values(&message.body), monitor)
+                .map_err(|e| hide_key(e, &address.stream_key))?,
             kind::DATA => describe(&rtmp::values(&message.body), monitor),
             kind::AUDIO | kind::VIDEO => {
                 let video = message.kind == kind::VIDEO;
@@ -72,6 +67,19 @@ pub fn check(address: &Address, monitor: &mut Monitor) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// The application and the stream to play. Without a stream key both are in the
+/// address, rtmp://host/app/stream, and the application may contain slashes too.
+fn target(address: &Address) -> (&str, String) {
+    let path = address.url.path().trim_matches('/');
+    if !address.stream_key.is_empty() {
+        return (path, address.stream_key.clone());
+    }
+    // Some servers take the application alone.
+    let (app, stream) = path.rsplit_once('/').unwrap_or((path, ""));
+    let query = address.url.query().map(|query| format!("?{query}"));
+    (app, stream.to_string() + &query.unwrap_or_default())
 }
 
 fn shake_hands(connection: &mut Connection) -> io::Result<()> {
@@ -175,6 +183,15 @@ impl Session<'_> {
     }
 }
 
+/// Servers may repeat the stream key in their errors, which end up in the log.
+fn hide_key(error: io::Error, key: &str) -> io::Error {
+    let text = error.to_string();
+    match !key.is_empty() && text.contains(key) {
+        true => failed(text.replace(key, "…")),
+        false => error,
+    }
+}
+
 /// Logs the picture and sound format from the stream's metadata.
 fn describe(values: &[Value], monitor: &Monitor) {
     if values.first().and_then(Value::text) != Some("onMetaData") {
@@ -198,5 +215,27 @@ fn describe(values: &[Value], monitor: &Monitor) {
     let details = join(details.into_iter().flatten());
     if !details.is_empty() {
         monitor.info(format!("Announced as {details}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_stream_in_the_address_or_the_key() {
+        let mut address = Address::parse("rtmp://10.0.0.5/live/cam/one?key=a", "", "").unwrap();
+        assert_eq!(target(&address), ("live/cam", "one?key=a".into()));
+        address = Address::parse("rtmp://10.0.0.5/live/", "", "").unwrap();
+        address.stream_key = "abcd-1234?x=1".into();
+        assert_eq!(target(&address), ("live", "abcd-1234?x=1".into()));
+    }
+
+    #[test]
+    fn keeps_the_key_out_of_the_log() {
+        let error = hide_key(failed("No stream live/abcd-1234"), "abcd-1234");
+        assert_eq!(error.to_string(), "No stream live/…");
+        let error = hide_key(failed("No stream live/cam"), "");
+        assert_eq!(error.to_string(), "No stream live/cam");
     }
 }

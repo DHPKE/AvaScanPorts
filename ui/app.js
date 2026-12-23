@@ -1,6 +1,6 @@
 // AvaScan front end: polls the Rust engine for snapshots and renders them.
 
-import { ICONS, PROTOCOL_PAGES, SECTIONS, STREAMS_HINT, VENDOR_ICONS, cell, isProtocol, keywordsOf, protocolTool } from "./sections.js";
+import { ICONS, OMT_HINT, PROTOCOL_PAGES, SECTIONS, STREAMS_HINT, VENDOR_ICONS, cell, isProtocol, keywordsOf, protocolTool, sectionOfCheck } from "./sections.js";
 import { copyText, count, escapeHtml, patch } from "./dom.js";
 import { describeRows, drawTable, linesOf, matchingRows, revealLine, toCsv } from "./table.js";
 import { deviceOf, drawInspector, rowText } from "./inspector.js";
@@ -65,6 +65,7 @@ const state = {
   filters: new Map(), // section -> text typed in the filter
   sorts: new Map(), // table id -> { column, desc }
   protocolPage: "streams", // which of PROTOCOL_PAGES the streaming protocols show
+  lastCheck: "rtsp-client", // the check chosen last, which Live Streams opens
   selected: null, // { table, key, row }: the line the keyboard and the details are at
   inspecting: false, // whether the details are open
   collapsed: new Set(SECTIONS.map((g) => g.group).filter(Boolean)), // every group starts collapsed
@@ -77,10 +78,16 @@ const tableById = (id) => state.snapshot?.tables.find((t) => t.id === id);
 /** The server and client tools a section has. */
 function toolsOf(section) {
   if (section.startsWith("tool-")) return [section.slice(5)];
-  return isProtocol(section) ? [protocolTool(section, "client"), protocolTool(section, "server")] : [];
+  return isProtocol(section) ? ["client", "server"].map((page) => protocolTool(section, page)).filter((kind) => kind in TOOLS) : [];
 }
 /** The tool on show, if any. */
 const currentTool = () => toolsOf(state.section).find((kind) => !isProtocol(state.section) || kind === protocolTool(state.section, state.protocolPage));
+/** What the page of a section switches between: OMT has no test image, and all live streams share a check. */
+function pagesOf(section) {
+  if (section === "live-streams") return PROTOCOL_PAGES.filter(({ id }) => id !== "server");
+  if (!isProtocol(section)) return [];
+  return PROTOCOL_PAGES.filter(({ id }) => id === "streams" || protocolTool(section, id) in TOOLS);
+}
 
 /** The name the scan found for the device at `ip`, or nothing. */
 function deviceName(ip) {
@@ -249,16 +256,18 @@ const sectionTitle = () => groupOf(state.section)?.items.find((s) => s.id === st
 
 /** The switch between the pages of a streaming protocol; a dot marks a tool that runs. */
 function renderPageSwitch() {
-  ui.pages.hidden = !isProtocol(state.section);
-  if (ui.pages.hidden) return;
+  const pages = pagesOf(state.section);
+  ui.pages.hidden = !pages.length;
+  const shown = currentTool() ? state.protocolPage : "streams";
   const button = ({ id, title }) => {
     const on = isRunning(protocolTool(state.section, id));
-    return `<button data-key="${id}" data-page="${id}" aria-pressed="${id === state.protocolPage}">${title}${on ? ` <span class="dot ok" role="img" aria-label="running"></span>` : ""}</button>`;
+    return `<button data-key="${id}" data-page="${id}" aria-pressed="${id === shown}">${title}${on ? ` <span class="dot ok" role="img" aria-label="running"></span>` : ""}</button>`;
   };
-  patch(ui.pages, PROTOCOL_PAGES.map(button).join(""));
+  patch(ui.pages, pages.map(button).join(""));
 }
 
 function selectPage(page) {
+  if (page === "client" && state.section === "live-streams") return openCheck(state.lastCheck);
   state.protocolPage = page;
   state.selected = null;
   state.inspecting = false;
@@ -270,6 +279,13 @@ ui.pages.addEventListener("click", (e) => {
   const page = e.target.closest("[data-page]")?.dataset.page;
   if (page) selectPage(page);
 });
+
+/** Opens the check `kind`, such as `rtsp-client`. */
+function openCheck(kind) {
+  state.lastCheck = kind;
+  state.protocolPage = "client";
+  selectSection(sectionOfCheck(kind));
+}
 
 function renderAnalyzerPage() {
   const { ip, name } = analyzedDevice();
@@ -303,9 +319,9 @@ function renderTablePage(table) {
   const { rows, lines } = currentLines(table);
   setTitle(title, describeRows(table, rows));
   if (!table.rows.length) {
-    const pages = isProtocol(table.id) ? emptyStreamActions : "";
-    const hint = pages || table.id === "live-streams" ? STREAMS_HINT : scanHint();
-    return patch(ui.view, emptyState(`No ${table.title}`, hint, pages));
+    const pages = pagesOf(table.id).map(({ id }) => id);
+    const hint = !pages.length ? scanHint() : table.id === "stream-omt" ? OMT_HINT : STREAMS_HINT;
+    return patch(ui.view, emptyState(`No ${table.title}`, hint, emptyStreamActions(pages)));
   }
   if (!rows.length) {
     const clear = `<button class="button" data-action="clear-filter">Clear Filter</button>`;
@@ -330,8 +346,13 @@ function renderDhcpPage() {
 const emptyState = (title, message, action = "") =>
   `<div class="empty">${ICONS.mdns}<h2>${escapeHtml(title)}</h2><p>${escapeHtml(message)}</p>${action}</div>`;
 
-const emptyStreamActions = `<p>Without either, you can check a stream by its address, or send a test image to a player.</p>
-  <div class="empty-actions"><button class="button" data-page="client">Check a Stream</button><button class="button" data-page="server">Send Test Image</button></div>`;
+/** What an empty page of streams offers instead, as far as it has `pages` for it. */
+function emptyStreamActions(pages) {
+  if (!pages.length) return "";
+  const image = pages.includes("server");
+  return `<p>You can still check a stream by its address${image ? ", or send a test image to a player" : ""}.</p>
+    <div class="empty-actions"><button class="button" data-page="client">Check a Stream</button>${image ? `<button class="button" data-page="server">Send Test Image</button>` : ""}</div>`;
+}
 
 const scanHint = () => (state.snapshot.scanning ? "Listening on the network…" : "Start a scan to discover devices.");
 
@@ -688,7 +709,7 @@ async function poll() {
 document.body.classList.toggle("platform-macos", !!window.__TAURI__ && navigator.userAgent.includes("Mac"));
 loadOptions();
 initApps({ invoke, toast: showToast });
-initTools({ invoke, attempt, save, view: ui.view, deviceName });
+initTools({ invoke, attempt, save, view: ui.view, deviceName, openCheck });
 initAnalyzer({
   invoke,
   attempt,

@@ -508,7 +508,7 @@ button, input, select { font: inherit; color: inherit; }
 .sheet-note { margin: 0 0 12px; color: var(--orange); }
 .form-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; border-top: 1px solid var(--separator); }
 .label { font-weight: 500; }
-.text-field { width: 140px; height: 26px; padding: 0 8px; border: 0; border-radius: 6px; background: var(--fill); }
+.text-field { width: 140px; height: 26px; padding: 0 8px; border: 0; border-radius: 6px; background: var(--fill); color: var(--label); }
 .text-field[aria-invalid="true"] { box-shadow: inset 0 0 0 1.5px var(--red-text); }
 .field-error { grid-column: 2; margin-top: -6px; color: var(--red-text); font-size: 12px; }
 .field-error:empty { display: none; }
@@ -733,6 +733,8 @@ select.action-button option { background: var(--bg-elevated); color: var(--label
   .toolbar-items { flex: 1 0 100%; flex-wrap: wrap; }
   .toolbar-items .search, .toolbar-items .popup { flex: 1 1 120px; }
   .overview, .tool { padding: 12px; }
+  .log-line { flex-wrap: wrap; column-gap: 10px; row-gap: 0; padding-block: 3px; white-space: normal; }
+  .log-text { flex: 1 0 100%; }
   .inspector { top: 0; width: 100%; }
   .form-grid { grid-template-columns: 1fr; gap: 6px; }
   .form-grid > label { text-align: left; }

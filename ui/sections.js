@@ -22,7 +22,7 @@ export const ICONS = {
   events: icon("M5 4h14v16H5zM9 8h6M9 12h6M9 16h3"),
   services: icon("M4 5h16v5H4zM4 14h16v5H4zM8 7.5h.01M8 16.5h.01M12 7.5h5M12 16.5h5"),
   ndi: icon("M3 6h13v12H3zM16 10l5-3v10l-5-3"),
-  omt: icon("M3 6h13v12H3zM16 10l5-3v10l-5-3M7 12h5"),
+  "stream-omt": icon("M3 6h13v12H3zM16 10l5-3v10l-5-3M7 12h5"),
   projectors: icon("M3 8h18v8H3zM15 12a2 2 0 1 0 .01 0M6 12h3M6 16v3M18 16v3"),
   "live-streams": icon("M4 5h16v14H4zM10 9l5 3-5 3z"),
   psn: icon("M12 21s6-6 6-11a6 6 0 0 0-12 0c0 5 6 11 6 11zM12 10h.01"),
@@ -67,18 +67,22 @@ export const PROTOCOL_PAGES = [
 
 /** The tool behind a page of a streaming protocol, such as `rtsp-client`. */
 export const protocolTool = (section, page) => `${section.slice(PROTOCOL_PREFIX.length)}-${page}`;
+/** The section with the check `kind`, such as `rtsp-client`. */
+export const sectionOfCheck = (kind) => PROTOCOL_PREFIX + kind.replace(/-client$/, "");
 
 /** Other words the sidebar search finds a section by. */
 const PROTOCOL_KEYWORDS = "Streaming Stream Check Test Image";
 const KEYWORDS = {
   "stream-webrtc": "WHEP",
+  "stream-omt": "Open Media Transport vMix",
   "tool-ntp-client": "time clock",
 };
 export const keywordsOf = ({ id }) => `${KEYWORDS[id] ?? ""} ${isProtocol(id) ? PROTOCOL_KEYWORDS : ""}`;
 
-/** What the empty pages of streams say, as they need more than a scan. */
+/** What the empty pages of streams say about finding them. */
 export const STREAMS_HINT =
   "Lists the streams that pass this computer during a scan. This needs packet capture, and a mirror port on the switch to see streams between other devices.";
+export const OMT_HINT = "Lists the Open Media Transport sources that announce themselves on this network during a scan.";
 
 /**
  * The sidebar. A collapsed group shows how many of its entries found something,
@@ -104,7 +108,6 @@ export const SECTIONS = [
       { id: "artnet", title: "Art-Net" },
       { id: "sacn", title: "sACN" },
       { id: "ndi", title: "NDI" },
-      { id: "omt", title: "OMT" },
       { id: "projectors", title: "Projectors (PJLink)" },
     ],
   },
@@ -129,6 +132,7 @@ export const SECTIONS = [
       protocol("srt", "SRT"),
       protocol("webrtc", "WebRTC"),
       protocol("mpeg-ts", "MPEG-TS"),
+      { id: "stream-omt", title: "OMT" }, // found over mDNS, so not among the live streams
       { id: "streams", title: "AES67 / SAP" },
       { id: "ptp", title: "PTP Clocks" },
       { id: "universes", title: "DMX Universes" },
