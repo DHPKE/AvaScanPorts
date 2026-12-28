@@ -33,6 +33,9 @@ export const canPreview = (kind) => PREVIEWS.includes(kind);
 let env; // { invoke }
 const windows = new Map(); // address -> Player
 let front = 20; // the z-index of the window in front, above the page
+let isBlocked = false; // the page may not play video
+
+document.addEventListener("securitypolicyviolation", (e) => (isBlocked ||= e.effectiveDirective === "media-src"));
 
 export const initPlayer = (environment) => (env = environment);
 
@@ -291,7 +294,8 @@ class Player {
   /** Starts over after the browser failed to decode something. */
   recover() {
     if (!this.video.getAttribute("src")) return; // it was taken away
-    if (++this.restarts > MAX_RESTARTS) return this.fail("This browser cannot decode the stream.");
+    if (isBlocked) return this.fail("The web server in front of AvaScan does not let its pages play video. Its Content-Security-Policy needs “media-src blob:”.");
+    if (++this.restarts > MAX_RESTARTS) return this.fail(`This browser cannot decode the stream. ${this.video.error?.message ?? ""}`.trim());
     this.start();
   }
 

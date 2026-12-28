@@ -122,7 +122,7 @@ function protocolChoice(kind) {
 const DIRECTIONS = { in: "Received", out: "Sent", info: "Note", error: "Error" };
 const ENDINGS = { lf: "\n", crlf: "\r\n", cr: "\r" };
 
-let env; // { invoke, attempt, save, view, deviceName, openCheck, saveStream }
+let env; // { invoke, attempt, refresh, save, view, deviceName, openCheck, saveStream }
 let log = [];
 /** What was typed on each page and not started yet: kind -> { field id: value }. Never passwords. */
 const drafts = new Map();
@@ -287,11 +287,6 @@ function wire(kind) {
     streamKey: $("tool-stream-key")?.value.trim() ?? "",
   });
 
-  const update = async () => {
-    await pollTools();
-    updateTool(kind);
-  };
-
   $("tool-toggle").addEventListener("click", () =>
     env.attempt(async () => {
       if (isRunning(kind)) {
@@ -300,7 +295,7 @@ function wire(kind) {
         saveSettings(kind, values());
         await env.invoke("tool_start", { config: { kind, ...values() } });
       }
-      await update();
+      await env.refresh();
     }),
   );
 
@@ -365,7 +360,7 @@ function wire(kind) {
     };
     await env.attempt(async () => {
       await env.invoke("tool_send", { kind, message });
-      setTimeout(() => env.attempt(update), 100); // the answer is often there by then
+      setTimeout(env.refresh, 100); // the answer is often there by then
     });
   });
 }
