@@ -165,7 +165,7 @@ impl Client {
         if let Some(tracks) = mpegts::tracks(&content) {
             monitor.tracks(&tracks);
         }
-        monitor.rate = (seconds > 0.0).then(|| content.len() as f64 * 8.0 / seconds);
+        monitor.rate = (seconds > 0.0).then_some(content.len() as f64 * 8.0 / seconds);
         let rate = monitor.rate.map_or("unknown rate".to_string(), bitrate);
         monitor.played = true;
         monitor.progress(format!(
