@@ -9,6 +9,7 @@ mod rtsp;
 mod srt;
 mod webrtc;
 
+use super::preview::{ndi, Problem, Remuxer, Screen};
 use super::{udp, Ctx, Kind, Runner, ToolConfig};
 use crate::protocols::{live, srt as srt_protocol};
 use crate::util::bitrate;
@@ -44,14 +45,42 @@ fn check_of(kind: Kind) -> (Check, &'static [&'static str], &'static str) {
         Kind::WebrtcClient => (webrtc::check, WEB, "http://192.168.1.50:8889/stream1/whep"),
         Kind::MpegTsClient => (mpegts::check, TRANSPORT_STREAM, "udp://239.1.1.1:5000"),
         Kind::OmtClient => (omt::check, &["omt"], "omt://192.168.1.50:6400"),
+        Kind::NdiClient => (no_check, &["ndi"], "ndi://192.168.1.50:5961"),
         _ => (rtsp::check, &["rtsp"], "rtsp://192.168.1.50/stream1"),
     }
 }
+
+/// NDI sources can only be previewed.
+fn no_check(_: &Address, _: &mut Monitor) -> io::Result<()> {
+    Err(invalid("NDI sources cannot be checked"))
+}
+
 const TRANSPORT_STREAM: &[&str] = &["udp", "rtp"];
 
-/// Starts to check the stream whose address is the tool's `host`, and keeps
-/// at it until stopped: a stream that fails is tried again.
+/// Starts to check the stream whose address is the tool's `host`.
 pub fn client(config: &ToolConfig) -> io::Result<Runner> {
+    play(config, None)
+}
+
+/// Starts to show a stream on `screen`. A WebRTC stream needs the browser's `offer`.
+pub fn viewer(
+    config: &ToolConfig,
+    offer: Option<String>,
+    screen: Arc<Screen>,
+) -> io::Result<Runner> {
+    match config.kind {
+        Kind::HlsClient | Kind::SrtClient | Kind::MpegTsClient => play(config, Some(screen)),
+        Kind::WebrtcClient => {
+            let offer = offer.ok_or_else(|| invalid("The browser's offer is missing"))?;
+            webrtc::viewer(Address::of(config)?, offer, screen)
+        }
+        Kind::NdiClient => ndi::viewer(&Address::of(config)?, screen),
+        _ => Err(invalid("There is no preview for this protocol")),
+    }
+}
+
+/// Plays a stream until stopped: one that fails is tried again.
+fn play(config: &ToolConfig, screen: Option<Arc<Screen>>) -> io::Result<Runner> {
     let check = check_of(config.kind).0;
     let address = Address::of(config)?;
     Ok(Box::new(move |ctx| {
@@ -59,6 +88,7 @@ pub fn client(config: &ToolConfig) -> io::Result<Runner> {
         let mut said = BTreeSet::new();
         while ctx.running() {
             let mut monitor = Monitor::new(&ctx, &shown, said);
+            monitor.viewer = screen.clone().map(Viewer::new);
             let Err(error) = check(&address, &mut monitor) else {
                 return;
             };
@@ -169,7 +199,7 @@ pub(super) fn transport_stream_address(text: &str) -> io::Result<(SocketAddr, bo
 }
 
 /// Where a stream is and how to log in there.
-struct Address {
+pub(super) struct Address {
     url: Url,
     username: String,
     password: String,
@@ -222,7 +252,7 @@ impl Address {
         })
     }
 
-    fn resolve(&self, default_port: u16) -> io::Result<SocketAddr> {
+    pub(super) fn resolve(&self, default_port: u16) -> io::Result<SocketAddr> {
         let host = self.url.host_str().unwrap_or_default();
         udp::resolve(host, self.url.port().unwrap_or(default_port))
     }
@@ -255,6 +285,21 @@ pub(super) fn failed(what: impl Into<String>) -> io::Error {
     io::Error::other(what.into())
 }
 
+/// Hands a stream on to the preview window.
+struct Viewer {
+    screen: Arc<Screen>,
+    remuxer: Remuxer,
+}
+
+impl Viewer {
+    fn new(screen: Arc<Screen>) -> Self {
+        Self {
+            screen,
+            remuxer: Remuxer::default(),
+        }
+    }
+}
+
 /// Logs what a stream carries and, every few seconds, how it is doing.
 struct Monitor<'a> {
     ctx: &'a Ctx,
@@ -277,6 +322,8 @@ struct Monitor<'a> {
     rate: Option<f64>,
     /// Ends the check once media played for a moment.
     is_sample: bool,
+    /// Set when somebody watches the stream.
+    viewer: Option<Viewer>,
 }
 
 impl<'a> Monitor<'a> {
@@ -294,6 +341,7 @@ impl<'a> Monitor<'a> {
             tracks: RefCell::default(),
             rate: None,
             is_sample: false,
+            viewer: None,
         }
     }
 
@@ -324,6 +372,30 @@ impl<'a> Monitor<'a> {
         if !tracks.is_empty() {
             self.tracks.replace(tracks.to_string());
             self.found(format!("Carries {tracks}"));
+        }
+    }
+
+    /// Shows the next part of an MPEG transport stream, if somebody watches.
+    fn show(&mut self, packets: &[u8]) {
+        let Some(viewer) = &mut self.viewer else {
+            return;
+        };
+        for problem in viewer.remuxer.play(packets, &viewer.screen) {
+            match problem {
+                Problem::NoPicture(codec) => {
+                    self.warn(format!("Browsers cannot show {codec}"));
+                }
+                Problem::NoSound(codec) => {
+                    self.info(format!("Without sound: browsers cannot play {codec}"));
+                }
+            }
+        }
+    }
+
+    /// Waits while the preview window has enough to play.
+    fn wait_for_viewer(&self) {
+        while self.running() && self.viewer.as_ref().is_some_and(|v| v.screen.has_enough()) {
+            self.ctx.idle();
         }
     }
 

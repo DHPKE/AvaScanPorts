@@ -401,6 +401,19 @@ pub fn ack(peer: u32, next: u32) -> Vec<u8> {
     packet
 }
 
+/// Asks `peer` to send the packets from `first` to `last` again.
+pub fn loss_report(peer: u32, first: u32, last: u32) -> Vec<u8> {
+    const RANGE: u32 = 1 << 31;
+    let mut packet = header(3, peer);
+    if first == last {
+        packet.extend(first.to_be_bytes());
+    } else {
+        packet.extend((first | RANGE).to_be_bytes());
+        packet.extend(last.to_be_bytes());
+    }
+    packet
+}
+
 pub fn keep_alive(peer: u32) -> Vec<u8> {
     header(1, peer)
 }

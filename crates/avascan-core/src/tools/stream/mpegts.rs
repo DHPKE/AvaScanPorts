@@ -54,6 +54,7 @@ pub fn check(address: &Address, monitor: &mut Monitor) -> io::Result<()> {
             monitor.tracks(&tracks);
         }
         monitor.packet(len, losses.before(&datagram));
+        monitor.show(datagram.packets);
     }
     Ok(())
 }

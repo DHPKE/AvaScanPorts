@@ -382,6 +382,8 @@ export async function invoke(command, args) {
     case "tool_start":
       running.set(args.config.kind, { ...args.config, peers: [] });
       return null;
+    case "preview_open":
+      throw "The sample data has no video";
     case "tool_request":
       return args.kind === "ntp-client" ? ntpServers() : opcuaRequest(args.request);
     case "tool_stop":

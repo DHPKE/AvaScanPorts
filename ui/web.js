@@ -10,6 +10,7 @@ export async function invoke(command, args = {}) {
   // Files go to this browser's downloads.
   if (command === "save_text") return download(args.name, new Blob([args.text], { type: "text/plain" }));
   if (command === "save_packets") return download(args.name, await (await post("analyzer_pcap")).blob());
+  if (command === "preview_read") return (await post(command, args)).arrayBuffer();
   const text = await (await post(command, args)).text();
   return text ? JSON.parse(text) : null;
 }

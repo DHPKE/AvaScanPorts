@@ -1,13 +1,19 @@
 //! Checks a WebRTC stream offered over WHEP: the server's answer to an offer,
 //! and whether the path its media would take is open. The media itself is
-//! encrypted for a browser and is not received.
+//! encrypted for a browser and is not received: for a preview, the browser's
+//! own offer goes to the server, and the media straight to the browser.
 
 use super::{failed, http_agent, is_timeout, Address, Monitor, POLL};
 use crate::protocols::{sdp, stun};
+use crate::tools::preview::Screen;
+use crate::tools::Runner;
 use crate::util::hex;
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use ureq::Agent;
+use url::Url;
 
 const MAX_ANSWER: u64 = 1 << 20;
 /// Most addresses of the server that are tried.
@@ -15,44 +21,77 @@ const MAX_CANDIDATES: usize = 16;
 const PATH_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub fn check(address: &Address, monitor: &mut Monitor) -> io::Result<()> {
-    let agent = http_agent();
     let offer = Offer::new();
-    let login = address.basic_login();
-    let mut request = agent
-        .post(address.url.as_str())
-        .header("User-Agent", "AvaScan")
-        .header("Content-Type", "application/sdp");
-    if let Some(login) = &login {
-        request = request.header("Authorization", login);
-    }
-    let mut answer = request
-        .send(offer.sdp())
-        .map_err(|e| failed(e.to_string()))?;
-    match answer.status().as_u16() {
-        200..=299 => {}
-        401 | 403 => return Err(failed("The server refuses access: check the login")),
-        404 => return Err(failed("There is no stream at this address (404)")),
-        status => return Err(failed(format!("The server answers with HTTP {status}"))),
-    }
-    let session = answer
-        .headers()
-        .get("Location")
-        .and_then(|location| address.url.join(location.to_str().ok()?).ok());
-    let body = answer.body_mut().with_config().limit(MAX_ANSWER);
-    let sdp = body.read_to_string().map_err(|e| failed(e.to_string()))?;
+    let (session, sdp) = Session::open(address, &offer.sdp())?;
     monitor.info("The server accepts viewers");
     monitor.tracks(&sdp::describe(&sdp::accepted(&sdp)));
-
     let result = check_paths(&offer, &sdp, monitor);
-    // Tell the server that nobody is going to watch.
-    if let Some(session) = session.filter(|s| s.origin() == address.url.origin()) {
-        let mut request = agent.delete(session.as_str());
+    session.close();
+    result
+}
+
+/// Passes the browser's `offer` on, and keeps the session until stopped.
+pub fn viewer(address: Address, offer: String, screen: Arc<Screen>) -> io::Result<Runner> {
+    Ok(Box::new(move |ctx| {
+        let (session, sdp) = match Session::open(&address, &offer) {
+            Ok(opened) => opened,
+            Err(error) => return ctx.error(error.to_string()),
+        };
+        let tracks = sdp::describe(&sdp::accepted(&sdp));
+        ctx.decoded(&"", format!("Carries {tracks}"));
+        screen.answer(&sdp);
+        while ctx.running() {
+            ctx.idle();
+        }
+        session.close();
+    }))
+}
+
+/// A viewer the server knows about.
+struct Session {
+    agent: Agent,
+    login: Option<String>,
+    url: Option<Url>,
+}
+
+impl Session {
+    /// Sends an offer to the server. Gives its answer too.
+    fn open(address: &Address, offer: &str) -> io::Result<(Self, String)> {
+        let agent = http_agent();
+        let login = address.basic_login();
+        let mut request = agent
+            .post(address.url.as_str())
+            .header("User-Agent", "AvaScan")
+            .header("Content-Type", "application/sdp");
         if let Some(login) = &login {
+            request = request.header("Authorization", login);
+        }
+        let mut answer = request.send(offer).map_err(|e| failed(e.to_string()))?;
+        match answer.status().as_u16() {
+            200..=299 => {}
+            401 | 403 => return Err(failed("The server refuses access: check the login")),
+            404 => return Err(failed("There is no stream at this address (404)")),
+            status => return Err(failed(format!("The server answers with HTTP {status}"))),
+        }
+        let url = answer
+            .headers()
+            .get("Location")
+            .and_then(|location| address.url.join(location.to_str().ok()?).ok())
+            .filter(|url| url.origin() == address.url.origin());
+        let body = answer.body_mut().with_config().limit(MAX_ANSWER);
+        let sdp = body.read_to_string().map_err(|e| failed(e.to_string()))?;
+        Ok((Self { agent, login, url }, sdp))
+    }
+
+    /// Tells the server that nobody watches any more.
+    fn close(self) {
+        let Some(url) = self.url else { return };
+        let mut request = self.agent.delete(url.as_str());
+        if let Some(login) = &self.login {
             request = request.header("Authorization", login);
         }
         let _ = request.call();
     }
-    result
 }
 
 /// What AvaScan offers: to receive picture and sound.

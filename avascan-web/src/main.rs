@@ -7,7 +7,7 @@
 
 use avascan_core::analyzer::Query;
 use avascan_core::tools::{Kind, Outgoing, ToolConfig};
-use avascan_core::{occupied, DhcpConfig, Engine, ScanOptions, Tools, Transport};
+use avascan_core::{occupied, DhcpConfig, Engine, Previews, ScanOptions, Tools, Transport};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -25,7 +25,7 @@ const MAX_BODY: u64 = 64 * 1024;
 const WORKERS: usize = 4;
 
 /// The interface files, built into the program.
-const FILES: [(&str, &[u8], &str); 17] = [
+const FILES: [(&str, &[u8], &str); 18] = [
     (
         "index.html",
         include_bytes!("../../ui/index.html"),
@@ -64,6 +64,11 @@ const FILES: [(&str, &[u8], &str); 17] = [
     (
         "opcua.js",
         include_bytes!("../../ui/opcua.js"),
+        "text/javascript; charset=utf-8",
+    ),
+    (
+        "player.js",
+        include_bytes!("../../ui/player.js"),
         "text/javascript; charset=utf-8",
     ),
     (
@@ -112,6 +117,7 @@ const FILES: [(&str, &[u8], &str); 17] = [
 struct App {
     engine: Engine,
     tools: Tools,
+    previews: Previews,
 }
 
 fn main() {
@@ -133,6 +139,7 @@ fn main() {
     let app = Arc::new(App {
         engine: Engine::new(),
         tools: Tools::default(),
+        previews: Previews::default(),
     });
     // systemd names the service's folder; by hand it is the current one.
     let folder = std::env::var_os("STATE_DIRECTORY").unwrap_or_default();
@@ -188,6 +195,12 @@ fn handle(app: &App, mut request: Request) {
             Ok(_) => file_response(app.engine.packets_pcap()),
             Err(message) => json_response(400, &Value::String(message)),
         },
+        (Method::Post, Some("preview_read")) => {
+            match read_args(&mut request).and_then(|args| read_preview(app, &args)) {
+                Ok(media) => media_response(media),
+                Err(message) => json_response(400, &Value::String(message)),
+            }
+        }
         (Method::Post, Some(command)) => {
             let command = command.to_string();
             match read_args(&mut request) {
@@ -232,6 +245,11 @@ fn read_args(request: &mut Request) -> Result<Map<String, Value>, String> {
         Ok(_) => Err("The arguments must be a JSON object".into()),
         Err(err) => Err(format!("Invalid JSON: {err}")),
     }
+}
+
+/// The media that arrived for a preview.
+fn read_preview(app: &App, args: &Map<String, Value>) -> Result<Vec<u8>, String> {
+    app.previews.read(arg(args, "id")?, arg(args, "room")?)
 }
 
 /// Runs one of the desktop app's commands; the names and arguments are the same.
@@ -313,6 +331,14 @@ fn run(app: &App, command: &str, args: &Map<String, Value>) -> Result<Value, Str
             tools.clear_log(arg(args, "kind")?);
             Ok(Value::Null)
         }
+        "preview_open" => {
+            let config = arg::<ToolConfig>(args, "config")?;
+            to_json(app.previews.open(config, arg(args, "offer")?)?)
+        }
+        "preview_close" => {
+            app.previews.close(arg(args, "id")?);
+            Ok(Value::Null)
+        }
         "tools" => Ok(json!({
             "running": tools.status(),
             "log": tools.log_since(arg(args, "since")?),
@@ -388,6 +414,18 @@ fn file_response(contents: Vec<u8>) -> Reply {
     }
 }
 
+/// Media for the preview window (see `Previews::read`).
+fn media_response(media: Vec<u8>) -> Reply {
+    Reply {
+        status: 200,
+        headers: vec![
+            ("Content-Type", "application/octet-stream"),
+            ("Cache-Control", "no-store"),
+        ],
+        body: media,
+    }
+}
+
 fn static_file(path: &str) -> Reply {
     let name = match path.trim_start_matches('/') {
         "" => "index.html",
@@ -456,6 +494,7 @@ mod tests {
         let app = App {
             engine: Engine::new(),
             tools: Tools::default(),
+            previews: Previews::default(),
         };
         assert!(run(&app, "interfaces", &Map::new()).unwrap().is_array());
         assert!(run(&app, "snapshot", &Map::new()).unwrap().is_object());

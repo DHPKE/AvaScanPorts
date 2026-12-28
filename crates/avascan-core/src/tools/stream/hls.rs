@@ -3,6 +3,7 @@
 use super::{failed, http_agent, Address, Monitor};
 use crate::protocols::hls::{self, Media, Playlist, Segment};
 use crate::protocols::mpegts;
+use crate::tools::preview::mp4;
 use crate::util::{bitrate, join};
 use std::io;
 use std::time::{Duration, Instant};
@@ -24,7 +25,8 @@ pub fn check(address: &Address, monitor: &mut Monitor) -> io::Result<()> {
     };
     let mut url = address.url.clone();
     let mut playlist = client.playlist(&url)?;
-    if let Playlist::Master(variants) = &playlist {
+    let mut sound = None;
+    if let Playlist::Master(variants, sounds) = &playlist {
         for variant in variants {
             let details = [
                 variant.resolution.clone(),
@@ -33,64 +35,187 @@ pub fn check(address: &Address, monitor: &mut Monitor) -> io::Result<()> {
             ];
             monitor.info(format!("Offers {}", join(details.into_iter().flatten())));
         }
-        let best = variants.iter().max_by_key(|variant| variant.bandwidth);
-        if let Some(best) = best {
-            let details = [&best.resolution, &best.codecs].into_iter().flatten();
-            monitor.tracks.replace(join(details));
-        }
-        url = best
-            .and_then(|variant| url.join(&variant.uri).ok())
+        let best = variants
+            .iter()
+            .max_by_key(|variant| variant.bandwidth)
             .ok_or_else(|| failed("The playlist offers nothing to play"))?;
+        let details = [&best.resolution, &best.codecs].into_iter().flatten();
+        monitor.tracks.replace(join(details));
+        // A check plays the picture only; a preview its sound too.
+        let group = best.sound.as_ref().filter(|_| monitor.viewer.is_some());
+        let own = group.and_then(|group| sounds.iter().find(|sound| sound.group == *group));
+        sound = own.and_then(|sound| url.join(&sound.uri).ok());
+        url = url
+            .join(&best.uri)
+            .map_err(|_| failed("The playlist offers nothing to play"))?;
         playlist = client.playlist(&url)?;
     }
 
-    let mut next = None;
-    let mut last_new = Instant::now();
+    let mut main = Follower::new(url, media(playlist)?);
+    describe(&main.media, monitor);
+    let mut sound = match sound {
+        Some(url) => Some(Follower::new(url.clone(), media(client.playlist(&url)?)?)),
+        None => None,
+    };
+    if monitor.viewer.is_some() {
+        announce(&client, &main, &mut sound, monitor)?;
+    }
     loop {
-        let Playlist::Media(media) = playlist else {
-            return Err(failed("The playlist leads to another list of variants"));
-        };
-        let first = next.is_none();
-        if first {
-            describe(&media, monitor);
+        for (track, follower) in (0..).zip([&mut main].into_iter().chain(&mut sound)) {
+            follower.catch_up(&client, track, monitor)?;
         }
-        let start = next.unwrap_or_else(|| start(&media));
-        if start < media.first {
-            monitor.warn(format!(
-                "Fell behind: {} segments are gone from the playlist",
-                media.first - start
-            ));
+        if !monitor.running() {
+            return Ok(());
         }
-        for (number, segment) in (media.first..).zip(&media.segments) {
-            if number < start {
-                continue;
-            }
-            if !monitor.running() {
-                return Ok(());
-            }
-            if !segment.gap {
-                client.check_segment(&url, number, segment, monitor)?;
-            }
-            last_new = Instant::now();
-        }
-        next = Some(start.max(media.first + media.segments.len() as u64));
-        if media.ended {
+        if main.media.ended {
             monitor.info("End of the recording");
             return Ok(());
         }
-        let length = media.target_duration.max(Duration::from_secs(1));
-        if last_new.elapsed() > length * STALLED {
-            return Err(failed("The playlist gets no new segments"));
-        }
         // Players look for news every half segment.
-        let wait = Instant::now() + length / 2;
+        let wait = Instant::now() + main.segment_length() / 2;
         while Instant::now() < wait {
             if !monitor.running() {
                 return Ok(());
             }
             monitor.ctx.idle();
         }
-        playlist = client.playlist(&url)?;
+        for follower in [&mut main].into_iter().chain(&mut sound) {
+            follower.media = media(client.playlist(&follower.url)?)?;
+        }
+    }
+}
+
+fn media(playlist: Playlist) -> io::Result<Media> {
+    match playlist {
+        Playlist::Media(media) => Ok(media),
+        Playlist::Master(..) => Err(failed("The playlist leads to another list of variants")),
+    }
+}
+
+/// Tells the preview window which tracks come, if their segments are MP4:
+/// those of transport streams tell it themselves.
+fn announce(
+    client: &Client,
+    main: &Follower,
+    sound: &mut Option<Follower>,
+    monitor: &Monitor,
+) -> io::Result<()> {
+    if main.media.encryption.is_some() {
+        return Err(failed("Encrypted streams cannot be shown"));
+    }
+    let Some(viewer) = &monitor.viewer else {
+        return Ok(());
+    };
+    let Some(header) = main.header(client)? else {
+        if sound.take().is_some() {
+            monitor.info("Without sound: it comes as a stream of its own");
+        }
+        return Ok(());
+    };
+    let mut headers = vec![header];
+    if let Some(follower) = sound {
+        match follower.header(client)? {
+            Some(header) => headers.push(header),
+            None => *sound = None,
+        }
+    }
+    let mimes: Option<Vec<String>> = headers.iter().map(|header| mp4::mime(header)).collect();
+    let mimes = mimes.ok_or_else(|| failed("The format of the stream is unknown"))?;
+    viewer.screen.tracks(&mimes);
+    for (track, header) in (0..).zip(headers) {
+        viewer.screen.media(track, header);
+    }
+    Ok(())
+}
+
+/// Plays the new segments of a playlist that changes.
+struct Follower {
+    url: Url,
+    media: Media,
+    /// The file with the header of MP4 segments.
+    header: Option<String>,
+    /// The number of the next segment.
+    next: u64,
+    last_new: Instant,
+}
+
+impl Follower {
+    fn new(url: Url, media: Media) -> Self {
+        let next = start(&media);
+        let header = media.segments.last().and_then(|s| s.header.clone());
+        Self {
+            url,
+            header,
+            next,
+            media,
+            last_new: Instant::now(),
+        }
+    }
+
+    fn header(&self, client: &Client) -> io::Result<Option<Vec<u8>>> {
+        let header = self.header.as_ref().map(|uri| self.join(uri)).transpose()?;
+        let content = header.map(|url| client.get(&url, MAX_PLAYLIST));
+        content.transpose()
+    }
+
+    fn join(&self, uri: &str) -> io::Result<Url> {
+        self.url.join(uri).map_err(|e| failed(e.to_string()))
+    }
+
+    fn segment_length(&self) -> Duration {
+        self.media.target_duration.max(Duration::from_secs(1))
+    }
+
+    fn catch_up(&mut self, client: &Client, track: u8, monitor: &mut Monitor) -> io::Result<()> {
+        let media = &self.media;
+        if self.next < media.first {
+            monitor.warn(format!(
+                "Fell behind: {} segments are gone from the playlist",
+                media.first - self.next
+            ));
+        }
+        for (number, segment) in (media.first..).zip(&media.segments) {
+            if number < self.next {
+                continue;
+            }
+            monitor.wait_for_viewer();
+            if !monitor.running() {
+                return Ok(());
+            }
+            if !segment.gap {
+                let url = self.join(&segment.uri)?;
+                let content = client.check_segment(&url, number, segment, monitor)?;
+                self.show(track, segment, content, monitor)?;
+            }
+            self.last_new = Instant::now();
+        }
+        self.next = self.next.max(media.first + media.segments.len() as u64);
+        if !media.ended && self.last_new.elapsed() > self.segment_length() * STALLED {
+            return Err(failed("The playlist gets no new segments"));
+        }
+        Ok(())
+    }
+
+    fn show(
+        &self,
+        track: u8,
+        segment: &Segment,
+        content: Vec<u8>,
+        monitor: &mut Monitor,
+    ) -> io::Result<()> {
+        let Some(viewer) = &mut monitor.viewer else {
+            return Ok(());
+        };
+        if segment.header != self.header {
+            return Err(failed("The format of the stream changes"));
+        }
+        if self.header.is_some() {
+            viewer.screen.media(track, content);
+        } else {
+            viewer.remuxer.start_segment();
+            monitor.show(&content);
+        }
+        Ok(())
     }
 }
 
@@ -146,20 +271,17 @@ impl Client {
     /// Downloads a segment and compares the time that took with its length.
     fn check_segment(
         &self,
-        playlist: &Url,
+        url: &Url,
         number: u64,
         segment: &Segment,
         monitor: &mut Monitor,
-    ) -> io::Result<()> {
+    ) -> io::Result<Vec<u8>> {
         if segment.partial {
             // Would download a whole recording for each of its segments.
             return Err(failed("Playlists with byte ranges are not supported"));
         }
-        let url = playlist
-            .join(&segment.uri)
-            .map_err(|e| failed(e.to_string()))?;
         let started = Instant::now();
-        let content = self.get(&url, MAX_SEGMENT)?;
+        let content = self.get(url, MAX_SEGMENT)?;
         let took = started.elapsed();
         let seconds = segment.duration.as_secs_f64();
         if let Some(tracks) = mpegts::tracks(&content) {
@@ -175,7 +297,7 @@ impl Client {
         if took > segment.duration && seconds > 0.0 {
             monitor.warn("The download is slower than playback: players will stop to buffer");
         }
-        Ok(())
+        Ok(content)
     }
 }
 

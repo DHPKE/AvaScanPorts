@@ -5,8 +5,9 @@ use std::time::Duration;
 /// A decoded playlist.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Playlist {
-    /// Lists the same programme in several qualities.
-    Master(Vec<Variant>),
+    /// Lists the same programme in several qualities, and sound tracks that
+    /// have playlists of their own.
+    Master(Vec<Variant>, Vec<Sound>),
     Media(Media),
 }
 
@@ -17,6 +18,14 @@ pub struct Variant {
     pub bandwidth: u64,
     pub resolution: Option<String>,
     pub codecs: Option<String>,
+    /// The group its sound is in.
+    pub sound: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sound {
+    pub group: String,
+    pub uri: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -39,6 +48,8 @@ pub struct Segment {
     pub partial: bool,
     /// Missing on the server, as at the start of a stream.
     pub gap: bool,
+    /// The file with the header of an MP4 segment.
+    pub header: Option<String>,
 }
 
 pub fn parse(text: &str) -> Option<Playlist> {
@@ -52,6 +63,7 @@ pub fn parse(text: &str) -> Option<Playlist> {
     }
     let mut variants = Vec::new();
     let mut media = Media::default();
+    let mut sounds = Vec::new();
     let mut variant: Option<Variant> = None;
     let mut segment = Segment::default();
     for line in lines {
@@ -65,7 +77,12 @@ pub fn parse(text: &str) -> Option<Playlist> {
                         .unwrap_or(0),
                     resolution: attribute(value, "RESOLUTION"),
                     codecs: attribute(value, "CODECS"),
+                    sound: attribute(value, "AUDIO"),
                 });
+            }
+            "#EXT-X-MEDIA" if attribute(value, "TYPE").as_deref() == Some("AUDIO") => {
+                let sound = attribute(value, "GROUP-ID").zip(attribute(value, "URI"));
+                sounds.extend(sound.map(|(group, uri)| Sound { group, uri }));
             }
             "#EXT-X-TARGETDURATION" => media.target_duration = seconds(value),
             "#EXT-X-MEDIA-SEQUENCE" => media.first = value.parse().unwrap_or(0),
@@ -75,6 +92,7 @@ pub fn parse(text: &str) -> Option<Playlist> {
             }
             "#EXT-X-BYTERANGE" => segment.partial = true,
             "#EXT-X-GAP" => segment.gap = true,
+            "#EXT-X-MAP" => segment.header = attribute(value, "URI"),
             "#EXTINF" => segment.duration = seconds(value.split(',').next().unwrap_or_default()),
             _ if line.starts_with('#') => {}
             _ => match variant.take() {
@@ -82,17 +100,24 @@ pub fn parse(text: &str) -> Option<Playlist> {
                     uri: line.to_string(),
                     ..variant
                 }),
-                None => media.segments.push(Segment {
-                    uri: line.to_string(),
-                    ..std::mem::take(&mut segment)
-                }),
+                None => {
+                    // The header is good for all segments that follow.
+                    let next = Segment {
+                        header: segment.header.clone(),
+                        ..Default::default()
+                    };
+                    media.segments.push(Segment {
+                        uri: line.to_string(),
+                        ..std::mem::replace(&mut segment, next)
+                    });
+                }
             },
         }
     }
     Some(if variants.is_empty() {
         Playlist::Media(media)
     } else {
-        Playlist::Master(variants)
+        Playlist::Master(variants, sounds)
     })
 }
 
@@ -121,7 +146,7 @@ mod tests {
     #[test]
     fn reads_master_playlists() {
         let text = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2500000,CODECS=\"avc1.64,mp4a.40\",RESOLUTION=1280x720\nhd/index.m3u8\n";
-        let Some(Playlist::Master(variants)) = parse(text) else {
+        let Some(Playlist::Master(variants, _)) = parse(text) else {
             panic!("not a master playlist");
         };
         assert_eq!(variants[0].uri, "hd/index.m3u8");
@@ -146,5 +171,22 @@ mod tests {
         assert!(media.segments[0].gap && !media.segments[1].gap);
         assert_eq!(media.encryption.as_deref(), Some("AES-128"));
         assert_eq!(parse("<html>"), None);
+    }
+
+    #[test]
+    fn reads_sound_and_headers_of_their_own() {
+        let text = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"x\",URI=\"sound.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO=\"a\"\nvideo.m3u8\n";
+        let Some(Playlist::Master(variants, sounds)) = parse(text) else {
+            panic!("not a master playlist");
+        };
+        assert_eq!(variants[0].sound.as_ref(), Some(&sounds[0].group));
+        assert_eq!(sounds[0].uri, "sound.m3u8");
+
+        let text = "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:1,\n0.mp4\n#EXTINF:1,\n1.mp4\n";
+        let Some(Playlist::Media(media)) = parse(text) else {
+            panic!("not a media playlist");
+        };
+        let headers = media.segments.iter().map(|s| s.header.as_deref());
+        assert_eq!(headers.collect::<Vec<_>>(), [Some("init.mp4"); 2]);
     }
 }

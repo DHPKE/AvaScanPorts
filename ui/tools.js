@@ -6,6 +6,7 @@ import { FORMS, wireForm } from "./clients.js";
 import { count, escapeHtml, patch } from "./dom.js";
 import { initNtp, ntpPanel, updateNtp, wireNtp } from "./ntp.js";
 import { initOpcua, opcuaPanel, wireOpcua, updateOpcua } from "./opcua.js";
+import { canPreview, openPreview } from "./player.js";
 import { ICONS } from "./sections.js";
 
 const MAX_LOG = 5000;
@@ -203,6 +204,7 @@ export function renderTool(kind) {
       ${setting}
       ${login}
       <button id="tool-toggle" class="button primary">Start</button>
+      ${canPreview(kind) ? `<button id="tool-preview" class="button">${ICONS.play}Preview</button>` : ""}
       ${canSave(tool) ? `<button id="tool-save-stream" class="button" title="Scans check saved streams every 30 seconds">Save Stream</button>` : ""}
       <span id="tool-status" class="footnote" role="status"></span>
     </div>
@@ -301,6 +303,12 @@ function wire(kind) {
       await update();
     }),
   );
+
+  $("tool-preview")?.addEventListener("click", () => {
+    if (!values().host) return $("tool-host").focus();
+    saveSettings(kind, values());
+    openPreview({ kind, ...values() });
+  });
 
   $("tool-save-stream")?.addEventListener("click", () => env.saveStream({ kind, ...values() }));
 
