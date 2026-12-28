@@ -62,10 +62,11 @@ The choice is remembered per browser.
 ## Security
 
 `avascan-web` has no login of its own. It listens on `127.0.0.1:8090` only and
-must sit behind a reverse proxy that does the login and TLS. On the Enzo that
-is the Enzo WebUI: AvaScan opens at `https://<device>:9090/apps/avascan/`, for
-admins only. The service runs as the system user `avascan` with just the
-network capabilities it needs (packet capture, ports below 1024).
+must sit behind a reverse proxy that does the login and TLS. On the Enzo that is
+the Enzo WebUI: AvaScan opens at `https://<device>:9090/apps/avascan/`, for
+admins only. If the proxy sets a Content-Security-Policy, it needs `media-src
+blob:` for the preview of streams. The service runs as the system user `avascan`
+with just the network capabilities it needs (packet capture, ports below 1024).
 
 ## Install and update
 

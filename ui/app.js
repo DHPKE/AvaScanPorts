@@ -722,12 +722,13 @@ async function poll() {
   if (!document.hidden) await refresh();
   setTimeout(poll, POLL_MS);
 }
+document.addEventListener("visibilitychange", () => document.hidden || refresh());
 
 document.body.classList.toggle("platform-macos", !!window.__TAURI__ && navigator.userAgent.includes("Mac"));
 loadOptions();
 initApps({ invoke, toast: showToast });
 initPlayer({ invoke });
-initTools({ invoke, attempt, save, view: ui.view, deviceName, openCheck, saveStream });
+initTools({ invoke, attempt, refresh, save, view: ui.view, deviceName, openCheck, saveStream });
 initAnalyzer({
   invoke,
   attempt,
