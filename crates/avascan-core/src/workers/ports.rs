@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
+use url::{Position, Url};
 
 /// Ports probed on every host, TCP except for NTP and SRT, with the service conventionally found there.
 pub const PORTS: &[(u16, &str)] = &[
@@ -58,6 +59,9 @@ const READ_TIMEOUT: Duration = Duration::from_millis(1500);
 /// Longest a service may take to identify itself, however slowly it trickles bytes.
 const BANNER_DEADLINE: Duration = Duration::from_secs(4);
 const MAX_BANNER: usize = 16 * 1024;
+/// Most scripts of a web page that are read, and most of each.
+const MAX_SCRIPTS: usize = 8;
+const MAX_SCRIPT: usize = 512 * 1024;
 const PARALLEL: usize = 32;
 const ROUND_INTERVAL: Duration = Duration::from_secs(20);
 const RESCAN_AFTER: Duration = Duration::from_secs(300);
@@ -176,6 +180,20 @@ fn rtmp_answer(stream: &mut TcpStream) -> io::Result<Answer> {
     })
 }
 
+fn connect(ip: Ipv4Addr, port: u16) -> io::Result<TcpStream> {
+    let stream = TcpStream::connect_timeout(&SocketAddr::from((ip, port)), CONNECT_TIMEOUT)?;
+    stream.set_read_timeout(Some(READ_TIMEOUT))?;
+    stream.set_write_timeout(Some(READ_TIMEOUT))?;
+    Ok(stream)
+}
+
+/// The response to a request for `path`, at most `limit` bytes of it.
+fn http_get(stream: &mut TcpStream, ip: Ipv4Addr, path: &str, limit: usize) -> io::Result<String> {
+    let request = format!("GET {path} HTTP/1.0\r\nHost: {ip}\r\nUser-Agent: AvaScan\r\n\r\n");
+    stream.write_all(request.as_bytes())?;
+    Ok(read_some(stream, limit))
+}
+
 /// Connects to the port and, for text protocols, reads what identifies the service.
 fn probe(ip: Ipv4Addr, port: u16, name: &str) -> Option<Answer> {
     if port == ntp::PORT {
@@ -184,28 +202,24 @@ fn probe(ip: Ipv4Addr, port: u16, name: &str) -> Option<Answer> {
     if name == live::SRT {
         return probe_srt(ip, port);
     }
-    let mut stream =
-        TcpStream::connect_timeout(&SocketAddr::from((ip, port)), CONNECT_TIMEOUT).ok()?;
-    let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
+    let mut stream = connect(ip, port).ok()?;
     let answer = match name {
-        "HTTP" => {
-            let request = format!("GET / HTTP/1.0\r\nHost: {ip}\r\nUser-Agent: AvaScan\r\n\r\n");
-            stream
-                .write_all(request.as_bytes())
-                .ok()
-                .map(|_| http_answer(port, &read_some(&mut stream)))
-        }
+        "HTTP" => http_get(&mut stream, ip, "/", MAX_BANNER)
+            .ok()
+            .map(|response| Answer {
+                streams: page_streams(ip, port, &response),
+                ..http_answer(&response)
+            }),
         "RTSP" => {
             let request = "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nUser-Agent: AvaScan\r\n\r\n";
             stream
                 .write_all(request.as_bytes())
                 .ok()
-                .map(|_| rtsp_answer(&read_some(&mut stream)))
+                .map(|_| rtsp_answer(&read_some(&mut stream, MAX_BANNER)))
         }
         live::RTMP => rtmp_answer(&mut stream).ok(),
         "SSH" | "FTP" | "Telnet" => Some(Answer {
-            detail: first_line(&read_some(&mut stream)),
+            detail: first_line(&read_some(&mut stream, MAX_BANNER)),
             ..Default::default()
         }),
         _ => None,
@@ -277,17 +291,17 @@ fn forget(ctx: &Ctx, ip: Ipv4Addr, port: u16) {
 }
 
 /// Reads what the service sends until it closes, goes quiet or runs out of time.
-fn read_some(stream: &mut TcpStream) -> String {
+fn read_some(stream: &mut TcpStream, limit: usize) -> String {
     let deadline = Instant::now() + BANNER_DEADLINE;
     let mut received = Vec::new();
     let mut chunk = [0u8; 2048];
-    while received.len() < MAX_BANNER && Instant::now() < deadline {
+    while received.len() < limit && Instant::now() < deadline {
         match stream.read(&mut chunk) {
             Ok(0) | Err(_) => break,
             Ok(n) => received.extend_from_slice(&chunk[..n]),
         }
     }
-    received.truncate(MAX_BANNER);
+    received.truncate(limit);
     String::from_utf8_lossy(&received).into_owned()
 }
 
@@ -322,12 +336,16 @@ fn rtsp_answer(response: &str) -> Answer {
     }
 }
 
+/// The head and body of an HTTP response.
+fn split_response(response: &str) -> (&str, &str) {
+    response.split_once("\r\n\r\n").unwrap_or((response, ""))
+}
+
 /// Summarises an HTTP response as "page title — server — status".
-fn http_answer(port: u16, response: &str) -> Answer {
-    let (head, body) = response.split_once("\r\n\r\n").unwrap_or((response, ""));
+fn http_answer(response: &str) -> Answer {
+    let (head, body) = split_response(response);
     let server = header(head, "Server");
     let title = html_title(body);
-    let streams = web_streams(port, server.as_deref(), body);
     let status = head
         .lines()
         .next()
@@ -350,12 +368,58 @@ fn http_answer(port: u16, response: &str) -> Answer {
     Answer {
         detail: limits::text(summary),
         page_name,
-        streams,
+        ..Default::default()
     }
 }
 
-/// The streaming protocols a web server gives away: by a page that plays
-/// them, or by being MediaMTX. Others only show with the address of a stream.
+/// The streaming protocols of a web server, by its start page and the scripts
+/// that page loads, as players often keep their addresses there.
+fn page_streams(ip: Ipv4Addr, port: u16, response: &str) -> Vec<&'static str> {
+    let (head, page) = split_response(response);
+    let mut streams = web_streams(port, header(head, "Server").as_deref(), page);
+    let Ok(start) = Url::parse(&format!("http://{ip}:{port}/")) else {
+        return streams;
+    };
+    let mut scripts = Vec::new();
+    add_scripts(&mut scripts, &start, page);
+    let mut next = 0;
+    while let Some(script) = scripts.get(next).cloned() {
+        next += 1;
+        let path = &script[Position::BeforePath..Position::AfterQuery];
+        let response =
+            connect(ip, port).and_then(|mut stream| http_get(&mut stream, ip, path, MAX_SCRIPT));
+        let Ok(response) = response else { break };
+        let (_, code) = split_response(&response);
+        for protocol in web_streams(port, None, code) {
+            if !streams.contains(&protocol) {
+                streams.push(protocol);
+            }
+        }
+        add_scripts(&mut scripts, &script, code);
+    }
+    streams
+}
+
+/// Adds the scripts of the same server that a page or script at `base` names.
+fn add_scripts(scripts: &mut Vec<Url>, base: &Url, text: &str) {
+    for name in text.split(['"', '\'']) {
+        if scripts.len() == MAX_SCRIPTS {
+            return;
+        }
+        let path = name.split('?').next().unwrap_or_default();
+        if !path.ends_with(".js") {
+            continue;
+        }
+        if let Ok(script) = base.join(name) {
+            if script.origin() == base.origin() && !scripts.contains(&script) {
+                scripts.push(script);
+            }
+        }
+    }
+}
+
+/// The streaming protocols a web server gives away: by a page or script that
+/// plays them, or by being MediaMTX. Others only show with a stream's address.
 fn web_streams(port: u16, server: Option<&str>, body: &str) -> Vec<&'static str> {
     let is_mediamtx = server == Some("mediamtx");
     [
@@ -423,7 +487,7 @@ mod tests {
     fn summarises_http_response() {
         let response = "HTTP/1.1 200 OK\r\nServer: lighttpd/1.4\r\n\r\n<html><head><TITLE>\n  Stagebox A \n</TITLE>";
         assert_eq!(
-            http_answer(80, response),
+            http_answer(response),
             Answer {
                 detail: "Stagebox A — lighttpd/1.4 — HTTP 200".into(),
                 page_name: Some("Stagebox A".into()),
@@ -435,10 +499,9 @@ mod tests {
     #[test]
     fn takes_names_only_from_pages_that_give_one() {
         let name = |status, title| {
-            http_answer(
-                80,
-                &format!("HTTP/1.1 {status} X\r\n\r\n<title>{title}</title>"),
-            )
+            http_answer(&format!(
+                "HTTP/1.1 {status} X\r\n\r\n<title>{title}</title>"
+            ))
             .page_name
         };
         assert_eq!(name(200, "Q&amp;A Mixer").as_deref(), Some("Q&A Mixer"));
@@ -476,6 +539,31 @@ mod tests {
         assert_eq!(mediamtx(8889), [live::WEBRTC]);
         assert!(mediamtx(8080).is_empty());
         assert!(web_streams(8888, Some("nginx"), "Welcome").is_empty());
+    }
+
+    #[test]
+    fn finds_streams_in_the_scripts_of_a_page() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = [0; 512];
+                let len = stream.read(&mut request).unwrap();
+                let request = String::from_utf8_lossy(&request[..len]);
+                let body = match request.split(' ').nth(1).unwrap() {
+                    "/" => "<script type=\"module\" src=\"/js/site.js?v=2\"></script>",
+                    "/js/site.js?v=2" => {
+                        "import {play} from './player.js'; import '//other.example/x.js'"
+                    }
+                    "/js/player.js" => "fetch(`/rtc/${id}/whep`)",
+                    path => panic!("asked for {path}"),
+                };
+                let _ = write!(stream, "HTTP/1.0 200 OK\r\n\r\n{body}");
+            }
+        });
+        let answer = probe(Ipv4Addr::LOCALHOST, port, "HTTP").unwrap();
+        assert_eq!(answer.streams, [live::WEBRTC]);
     }
 
     #[test]

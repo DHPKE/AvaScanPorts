@@ -205,6 +205,10 @@ fn candidates(answer: &str) -> Vec<SocketAddr> {
             }
         }
     }
+    // A server also names its loopback address, which only leads there from itself.
+    if found.iter().any(|address| !address.ip().is_loopback()) {
+        found.retain(|address| !address.ip().is_loopback());
+    }
     found
 }
 
@@ -247,6 +251,9 @@ mod tests {
             a=candidate:3 1 udp 2130706431 fe80::1 8189 typ host\r\n\
             a=candidate:4 1 udp 2130706431 abc.local 8189 typ host\r\n";
         assert_eq!(candidates(answer), ["10.0.0.5:8189".parse().unwrap()]);
+        let local = "a=candidate:1 1 udp 2130706431 127.0.0.1 8189 typ host\r\n";
+        assert_eq!(candidates(local), ["127.0.0.1:8189".parse().unwrap()]);
+        assert_eq!(candidates(&format!("{local}{answer}")), candidates(answer));
     }
 
     #[test]
