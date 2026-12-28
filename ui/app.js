@@ -1,6 +1,6 @@
 // AvaScan front end: polls the Rust engine for snapshots and renders them.
 
-import { ICONS, OMT_HINT, PROTOCOL_PAGES, SECTIONS, STREAMS_HINT, VENDOR_ICONS, cell, isProtocol, keywordsOf, protocolTool, sectionOfCheck, streamOf } from "./sections.js";
+import { ICONS, OMT_HINT, PROTOCOL_PAGES, SECTIONS, STREAMS_HINT, VENDOR_ICONS, cell, isProtocol, keywordsOf, protocolTool, previewOf, sectionOfCheck, streamOf } from "./sections.js";
 import { copyText, count, escapeHtml, patch } from "./dom.js";
 import { describeRows, drawTable, linesOf, matchingRows, revealLine, toCsv } from "./table.js";
 import { deviceOf, drawInspector, rowText } from "./inspector.js";
@@ -8,6 +8,7 @@ import { captureProblem, drawOverview, problems } from "./overview.js";
 import { TOOLS, initTools, pollTools, renderTool, updateTool, isRunning, prefillTool } from "./tools.js";
 import { initAnalyzer, openAnalyzer, closeAnalyzer, pollAnalyzer, renderAnalyzer, analyzedDevice } from "./analyzer.js";
 import { initDhcp, showDhcpPage, updateDhcp } from "./dhcp.js";
+import { initPlayer, openPreview } from "./player.js";
 import { initApps, loadApps, openLink } from "./apps.js";
 
 const POLL_MS = 1000;
@@ -522,6 +523,9 @@ ui.inspectorBody.addEventListener("click", (e) => {
   else if (action === "copy") {
     copyText(rowText(table, state.selected.row));
     showToast("Copied", { kind: "note" });
+  } else if (action === "preview") {
+    const { title, ...stream } = previewOf(table, state.selected.row);
+    openPreview({ port: 0, ...stream }, title);
   } else if (action === "check-stream") {
     const { kind, address } = streamOf(table, state.selected.row);
     prefillTool(kind, address);
@@ -722,6 +726,7 @@ async function poll() {
 document.body.classList.toggle("platform-macos", !!window.__TAURI__ && navigator.userAgent.includes("Mac"));
 loadOptions();
 initApps({ invoke, toast: showToast });
+initPlayer({ invoke });
 initTools({ invoke, attempt, save, view: ui.view, deviceName, openCheck, saveStream });
 initAnalyzer({
   invoke,

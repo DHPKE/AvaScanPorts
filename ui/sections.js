@@ -33,6 +33,9 @@ export const ICONS = {
   audio: icon("M4 9v6h4l5 4V5L8 9zM16.5 9a4 4 0 0 1 0 6M19 6.5a8 8 0 0 1 0 11"),
   light: icon("M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5.9 1.2.9 2.1h5.2c0-.9.3-1.6.9-2.1A6 6 0 0 0 12 3z"),
   control: icon("M5 4v6m0 4v6M12 4v2m0 4v10M19 4v9m0 4v3M3 12h4M10 8h4M17 15h4"),
+  muted: icon("M4 9v6h4l5 4V5L8 9zM17 10l4 4M21 10l-4 4"),
+  close: icon("m7 7 10 10M17 7 7 17"),
+  fullscreen: icon("M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"),
   play: icon("M7 5l11 7-11 7z"),
   keys: icon("M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"),
   back: icon("m14 6-6 6 6 6"),
@@ -95,6 +98,14 @@ export function streamOf(table, row) {
   const [protocol, status, server, address] = ["Protocol", "Status", "Server Address", "Stream"].map((c) => cell(table, row, c));
   const start = status === "Server" ? `${SCHEMES[protocol]}://${server}` : ""; // the user adds which stream
   return { kind: `${protocol.toLowerCase()}-client`, protocol, address: address || start, saved: SAVED_STATUS.includes(status) };
+}
+
+/** The preview of the stream or NDI source in a row: { kind, host, title }, or null if its address is unknown. */
+export function previewOf(table, row) {
+  const [address, port] = ["IP Address", "Port"].map((c) => cell(table, row, c));
+  if (table.id === "ndi") return { kind: "ndi-client", host: `ndi://${address}:${port}`, title: `NDI · ${cell(table, row, "Source")}` };
+  const stream = cell(table, row, "Stream") && streamOf(table, row);
+  return stream ? { kind: stream.kind, host: stream.address, title: `${stream.protocol} · ${stream.address}` } : null;
 }
 
 /**

@@ -15,6 +15,7 @@ mod ntp;
 mod opcua;
 mod osc;
 mod pjlink;
+pub mod preview;
 mod snmp_traps;
 pub(crate) mod stream;
 mod syslog;
@@ -82,6 +83,7 @@ pub enum Kind {
     WebrtcClient,
     MpegTsClient,
     OmtClient,
+    NdiClient,
     RtspServer,
     RtmpServer,
     HlsServer,
@@ -438,7 +440,8 @@ fn open(config: &ToolConfig) -> io::Result<Runner> {
         | Kind::SrtClient
         | Kind::WebrtcClient
         | Kind::MpegTsClient
-        | Kind::OmtClient => stream::client(config),
+        | Kind::OmtClient
+        | Kind::NdiClient => stream::client(config),
         Kind::RtspServer => test_image::rtsp::server(config),
         Kind::RtmpServer => test_image::rtmp::server(config),
         Kind::HlsServer => test_image::hls::server(config),

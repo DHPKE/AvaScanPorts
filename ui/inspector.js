@@ -1,7 +1,8 @@
 // The details panel: every column of the selected row, and what can be done with it.
 
-import { ICONS, cell, isMonoColumn, layoutOf, streamOf } from "./sections.js";
+import { ICONS, cell, isMonoColumn, layoutOf, previewOf, streamOf } from "./sections.js";
 import { escapeHtml, isIp, patch } from "./dom.js";
+import { canPreview } from "./player.js";
 import { linkButtons } from "./table.js";
 import { TOOLS } from "./tools.js";
 
@@ -31,6 +32,7 @@ export function drawInspector({ title, body }, table, row, { gone, hosts }) {
   const device = deviceOf(table, row);
   const stream = streamOf(table, row);
   const actions = [
+    canPreview(previewOf(table, row)?.kind) && `<button class="action-button" data-action="preview" title="Watch this stream">${ICONS.play}Preview</button>`,
     device && `<button class="action-button" data-action="analyze" title="Record and decode this device's packets">${ICONS.protocols}Analyze Packets</button>`,
     linkButtons(row.links),
     device && clientMenu(),

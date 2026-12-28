@@ -49,49 +49,80 @@ pub fn is_transport_stream(p: &[u8]) -> bool {
     !p.is_empty() && p.len().is_multiple_of(PACKET) && p.iter().step_by(PACKET).all(|&b| b == SYNC)
 }
 
+/// One packet of a transport stream.
+#[derive(Debug, Clone, Copy)]
+pub struct Packet<'a>(&'a [u8; PACKET]);
+
+impl<'a> Packet<'a> {
+    pub fn all(packets: &'a [u8]) -> impl Iterator<Item = Self> {
+        packets.as_chunks::<PACKET>().0.iter().map(Self)
+    }
+
+    /// The track or table the packet belongs to.
+    pub fn pid(&self) -> u16 {
+        u16::from_be_bytes([self.0[1], self.0[2]]) & NULL_PID
+    }
+
+    /// Whether a frame, a piece of sound or a table starts here.
+    pub fn starts_unit(&self) -> bool {
+        self.0[1] & 0x40 != 0
+    }
+
+    /// What follows the header, unless it is scrambled.
+    pub fn content(&self) -> Option<&'a [u8]> {
+        let packet = self.0;
+        if packet[3] & 0xc0 != 0 || !self.has_content() {
+            return None;
+        }
+        let adaptation = match packet[3] & 0x20 {
+            0 => 0,
+            _ => 1 + usize::from(packet[4]),
+        };
+        packet.get(4 + adaptation..)
+    }
+
+    fn has_content(&self) -> bool {
+        self.0[3] & 0x10 != 0
+    }
+
+    /// Reads a program map that fits one packet, as nearly all do.
+    pub fn program_map(&self) -> Option<Vec<Track>> {
+        let content = self.content().filter(|_| self.starts_unit())?;
+        let section = content.get(1 + usize::from(*content.first()?)..)?;
+        if *section.first()? != PROGRAM_MAP {
+            return None;
+        }
+        let section = section.get(..3 + length(section, 1)?)?;
+        if checksum(section) != 0 {
+            return None;
+        }
+        let mut entries = section.get(12 + length(section, 10)?..section.len() - 4)?;
+        let mut tracks = Vec::new();
+        while let Some(size) = length(entries, 3) {
+            tracks.push(Track {
+                pid: be16(entries, 1)? & NULL_PID,
+                stream_type: entries[0],
+                descriptors: entries.get(5..5 + size)?.to_vec(),
+            });
+            entries = &entries[5 + size..];
+        }
+        (!tracks.is_empty()).then_some(tracks)
+    }
+}
+
+/// A track as the program map lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Track {
+    pub pid: u16,
+    pub stream_type: u8,
+    pub descriptors: Vec<u8>,
+}
+
 /// The tracks in words, such as `H264 video, AAC audio`, when `packets` hold a
 /// program map. Senders repeat it several times a second.
 pub fn tracks(packets: &[u8]) -> Option<String> {
-    let (packets, _) = packets.as_chunks::<PACKET>();
-    packets.iter().find_map(|packet| program_map(packet))
-}
-
-/// Reads a program map that fits one packet, as nearly all do.
-fn program_map(packet: &[u8]) -> Option<String> {
-    let starts_unit = packet[1] & 0x40 != 0;
-    let content = content(packet).filter(|_| starts_unit)?;
-    let section = content.get(1 + usize::from(*content.first()?)..)?;
-    if *section.first()? != PROGRAM_MAP {
-        return None;
-    }
-    let section = section.get(..3 + length(section, 1)?)?;
-    if checksum(section) != 0 {
-        return None;
-    }
-    let mut entries = section.get(12 + length(section, 10)?..section.len() - 4)?;
-    let mut tracks = Vec::new();
-    while let Some(size) = length(entries, 3) {
-        let descriptors = entries.get(5..5 + size)?;
-        tracks.push(track(entries[0], descriptors));
-        entries = &entries[5 + size..];
-    }
-    (!tracks.is_empty()).then(|| join(tracks))
-}
-
-/// What follows the header of a packet, unless it is scrambled.
-fn content(packet: &[u8]) -> Option<&[u8]> {
-    if packet[3] & 0xc0 != 0 || !has_content(packet) {
-        return None;
-    }
-    let adaptation = match packet[3] & 0x20 {
-        0 => 0,
-        _ => 1 + usize::from(packet[4]),
-    };
-    packet.get(4 + adaptation..)
-}
-
-const fn has_content(packet: &[u8]) -> bool {
-    packet[3] & 0x10 != 0
+    let tracks = Packet::all(packets).find_map(|packet| packet.program_map())?;
+    Some(join(tracks.iter().map(Track::name)))
 }
 
 /// A 12-bit length.
@@ -99,22 +130,24 @@ fn length(p: &[u8], offset: usize) -> Option<usize> {
     be16(p, offset).map(|value| usize::from(value & 0x0fff))
 }
 
-fn track(stream_type: u8, descriptors: &[u8]) -> &'static str {
-    match stream_type {
-        0x01 => "MPEG-1 video",
-        0x02 => "MPEG-2 video",
-        0x10 => "MPEG-4 video",
-        H264 => "H264 video",
-        0x21 => "JPEG 2000 video",
-        0x24 => "H265 video",
-        0x03 | 0x04 => "MPEG audio",
-        0x0f | 0x11 => "AAC audio",
-        0x81 => "AC-3 audio",
-        0x87 => "E-AC-3 audio",
-        0x86 => "SCTE-35 cues",
-        // Private data, which only its descriptors explain.
-        0x06 => private_track(descriptors).unwrap_or("private data"),
-        _ => "other data",
+impl Track {
+    pub fn name(&self) -> &'static str {
+        match self.stream_type {
+            0x01 => "MPEG-1 video",
+            0x02 => "MPEG-2 video",
+            0x10 => "MPEG-4 video",
+            H264 => "H264 video",
+            0x21 => "JPEG 2000 video",
+            0x24 => "H265 video",
+            0x03 | 0x04 => "MPEG audio",
+            0x0f | 0x11 => "AAC audio",
+            0x81 => "AC-3 audio",
+            0x87 => "E-AC-3 audio",
+            0x86 => "SCTE-35 cues",
+            // Private data, which only its descriptors explain.
+            0x06 => private_track(&self.descriptors).unwrap_or("private data"),
+            _ => "other data",
+        }
     }
 }
 
@@ -152,18 +185,17 @@ pub struct Continuity {
 impl Continuity {
     /// How many packets are missing before and between `packets`.
     pub fn missing(&mut self, packets: &[u8]) -> usize {
-        let (packets, _) = packets.as_chunks::<PACKET>();
-        packets
-            .iter()
-            .map(|packet| usize::from(self.missing_before(packet)))
+        Packet::all(packets)
+            .map(|packet| usize::from(self.missing_before(&packet)))
             .sum()
     }
 
-    fn missing_before(&mut self, packet: &[u8]) -> u8 {
-        let pid = u16::from_be_bytes([packet[1], packet[2]]) & NULL_PID;
-        if pid == NULL_PID || !has_content(packet) {
+    pub fn missing_before(&mut self, packet: &Packet) -> u8 {
+        let pid = packet.pid();
+        if pid == NULL_PID || !packet.has_content() {
             return 0;
         }
+        let packet = packet.0;
         let number = packet[3] & 0x0f;
         let restarts = packet[3] & 0x20 != 0 && packet[4] > 0 && packet[5] & 0x80 != 0;
         match self.last.insert(pid, number) {
@@ -348,8 +380,8 @@ pub mod tests {
             assert!(is_transport_stream(&packets), "{size}");
             assert_eq!(tracks(&packets).as_deref(), Some("H264 video"));
             assert_eq!(continuity.missing(&packets), 0);
-            let video = packets.as_chunks::<PACKET>().0.iter().skip(2);
-            let content: Vec<u8> = video.flat_map(|p| content(p).unwrap()).copied().collect();
+            let video = Packet::all(&packets).skip(2);
+            let content: Vec<u8> = video.flat_map(|p| p.content().unwrap()).copied().collect();
             assert!(content.starts_with(&[0, 0, 1, 0xe0]));
             assert!(content.ends_with(&nal) && content.len() == 14 + 6 + 4 + size);
         }

@@ -18,6 +18,21 @@ Syslog, SNMP traps, Modbus, OPC UA), a DHCP server and a packet analyzer.
 the service or program that has each one. A server that cannot start because its
 port is taken names the one that has it.
 
+## Watching streams
+
+**Preview**, on the details of a stream or its check page, shows an HLS, SRT,
+MPEG-TS or WebRTC stream or an NDI® source in a window over the page. The device
+fetches the stream and hands it on without converting it, so the browser must be
+able to play it: H.264, or H.265, VP9 and AV1 where the browser has them, with
+AAC or Opus sound. WebRTC media goes straight from the server to the browser,
+which must reach it.
+
+NDI shows the source's small preview picture without sound. It needs NDI's own
+library on the device, which its licence keeps out of AvaScan: copy `libndi.so.6`
+for the device's processor from the NDI SDK for Linux
+([ndi.video](https://ndi.video)) to `/usr/local/lib`. NDI® is a registered
+trademark of Vizrt NDI AB.
+
 ## Opening devices
 
 **Web**, **SSH** and **VNC** buttons open a device from the computer you browse

@@ -1,9 +1,10 @@
-//! Receives an SRT stream as a caller. Lost packets are counted, not asked
-//! for again, so the count shows how the network behaves.
+//! Receives an SRT stream as a caller. A check counts lost packets and does not
+//! ask for them again, so the count shows how the network behaves; a preview does.
 
 use super::{failed, invalid, is_timeout, Address, Monitor, Sequence, POLL, TIMEOUT};
 use crate::protocols::mpegts;
 use crate::protocols::srt::{self, Caller, Handshake, Packet};
+use std::collections::VecDeque;
 use std::io;
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
@@ -13,6 +14,10 @@ const RESEND: Duration = Duration::from_millis(500);
 const ACK_INTERVAL: Duration = Duration::from_millis(50);
 const KEEP_ALIVE: Duration = Duration::from_secs(1);
 const HEADER: usize = 16;
+/// Wait between requests for the same lost packets.
+const REPORT_AGAIN: Duration = Duration::from_millis(30);
+/// Most packets kept behind a gap.
+const MAX_HELD: usize = 8192;
 
 pub fn check(address: &Address, monitor: &mut Monitor) -> io::Result<()> {
     if address.url.port().is_none() {
@@ -46,7 +51,75 @@ pub fn check(address: &Address, monitor: &mut Monitor) -> io::Result<()> {
     let latency = agreed.latency.unwrap_or(LATENCY_MS);
     link.monitor
         .info(format!("Connected, {latency} ms latency"));
-    link.receive(agreed.socket)
+    let order = Order::new(Duration::from_millis(latency.into()));
+    let order = link.monitor.viewer.is_some().then_some(order);
+    link.receive(agreed.socket, order)
+}
+
+/// Puts packets in order and finds gaps, which stay open for the latency.
+struct Order {
+    latency: Duration,
+    next: Option<u32>,
+    /// Packets behind a gap, in order, with their distance to `next`.
+    held: VecDeque<(u32, Vec<u8>)>,
+    gap_since: Instant,
+    reported: Option<Instant>,
+}
+
+impl Order {
+    fn new(latency: Duration) -> Self {
+        Self {
+            latency,
+            next: None,
+            held: VecDeque::new(),
+            gap_since: Instant::now(),
+            reported: None,
+        }
+    }
+
+    /// Takes a packet, and gives those whose turn it is.
+    fn add(&mut self, number: u32, payload: &[u8]) -> Vec<Vec<u8>> {
+        let mask = u32::MAX >> (32 - srt::SEQUENCE_BITS);
+        let next = *self.next.get_or_insert(number);
+        let distance = number.wrapping_sub(next) & mask;
+        if distance > mask / 2 {
+            return Vec::new(); // came too late, or twice
+        }
+        if self.held.is_empty() {
+            self.gap_since = Instant::now();
+        }
+        let at = self.held.partition_point(|(held, _)| *held < distance);
+        if self.held.get(at).is_none_or(|(held, _)| *held != distance) {
+            self.held.insert(at, (distance, payload.to_vec()));
+        }
+        let overdue = self.gap_since.elapsed() > self.latency || self.held.len() > MAX_HELD;
+        let mut turn = match self.held.front() {
+            Some((first, _)) if overdue => *first,
+            _ => 0,
+        };
+        let mut ready = Vec::new();
+        while self.held.front().is_some_and(|(held, _)| *held == turn) {
+            ready.extend(self.held.pop_front().map(|(_, payload)| payload));
+            turn += 1;
+        }
+        if !ready.is_empty() {
+            self.next = Some(next.wrapping_add(turn) & mask);
+            self.held.iter_mut().for_each(|(held, _)| *held -= turn);
+            self.gap_since = Instant::now();
+            self.reported = None;
+        }
+        ready
+    }
+
+    /// The first and last packet of the gap, when it is time to ask for them.
+    fn missing(&mut self) -> Option<(u32, u32)> {
+        let (distance, _) = self.held.front()?;
+        let again = self.reported.is_none_or(|at| at.elapsed() > REPORT_AGAIN);
+        let first = self.next.filter(|_| again)?;
+        self.reported = Some(Instant::now());
+        let mask = u32::MAX >> (32 - srt::SEQUENCE_BITS);
+        Some((first, first.wrapping_add(distance - 1) & mask))
+    }
 }
 
 struct Link<'a, 'b> {
@@ -89,7 +162,7 @@ impl Link<'_, '_> {
         }
     }
 
-    fn receive(self, peer: u32) -> io::Result<()> {
+    fn receive(self, peer: u32, mut order: Option<Order>) -> io::Result<()> {
         let mut buf = [0; 2048];
         let mut sequence = Sequence::default();
         let (mut acknowledged, mut kept_alive) = (Instant::now(), Instant::now());
@@ -106,6 +179,14 @@ impl Link<'_, '_> {
                     }
                     let lost = sequence.lost_before(data.sequence, srt::SEQUENCE_BITS);
                     self.monitor.packet(payload.len(), lost);
+                    if let Some(order) = &mut order {
+                        for payload in order.add(data.sequence, payload) {
+                            self.monitor.show(&payload);
+                        }
+                        if let Some((first, last)) = order.missing() {
+                            self.socket.send(&srt::loss_report(peer, first, last))?;
+                        }
+                    }
                 }
                 Some((Packet::Shutdown, _)) => {
                     return Err(failed("The listener closed the connection"));
@@ -113,10 +194,9 @@ impl Link<'_, '_> {
                 _ => {}
             }
             // Without acknowledgements the sender stops once its window is full.
-            if let Some(next) = sequence
-                .next
-                .filter(|_| acknowledged.elapsed() > ACK_INTERVAL)
-            {
+            // It keeps the packets a preview still waits for.
+            let arrived = order.as_ref().map_or(sequence.next, |order| order.next);
+            if let Some(next) = arrived.filter(|_| acknowledged.elapsed() > ACK_INTERVAL) {
                 self.socket.send(&srt::ack(peer, next))?;
                 acknowledged = Instant::now();
             }
@@ -140,5 +220,36 @@ fn contents(payload: &[u8], encrypted: bool) -> &'static str {
         "an MPEG transport stream"
     } else {
         "data"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn puts_packets_in_order() {
+        let mut order = Order::new(Duration::from_secs(9));
+        let last = u32::MAX >> 1;
+        assert_eq!(order.add(last - 1, b"a"), [b"a"]);
+        assert!(order.missing().is_none());
+        assert!(order.add(1, b"d").is_empty());
+        assert_eq!(order.missing(), Some((last, 0)));
+        assert!(order.missing().is_none(), "asks again too soon");
+        assert!(order.add(0, b"c").is_empty());
+        assert_eq!(order.add(last, b"b"), [b"b", b"c", b"d"]);
+        assert!(order.add(last, b"b").is_empty());
+        assert_eq!(order.next, Some(2));
+    }
+
+    #[test]
+    fn gives_up_on_lost_packets() {
+        let mut order = Order::new(Duration::from_millis(500));
+        order.add(5, b"a");
+        order.gap_since -= Duration::from_secs(1);
+        assert!(order.add(7, b"c").is_empty(), "the gap has just opened");
+        order.gap_since -= Duration::from_secs(1);
+        assert_eq!(order.add(8, b"d"), [b"c", b"d"]);
+        assert_eq!(order.next, Some(9));
     }
 }
