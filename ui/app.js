@@ -147,7 +147,7 @@ const isOn = (id) => toolsOf(id).some(isRunning) || (id === "dhcp-server" && !!s
 
 /** The badge of a collapsed group: what it found, or how many of its tools run. */
 function groupBadge({ counts, tools, items }) {
-  const found = counts ? (tableById(counts.table)?.rows.length ?? 0) : items.filter((s) => !s.child && (tools ? isOn(s.id) : tableById(s.id)?.rows.length)).length;
+  const found = counts ? (tableById(counts.table)?.rows.length ?? 0) : items.filter((s) => (!s.child || s.separate) && (tools ? isOn(s.id) : tableById(s.id)?.rows.length)).length;
   if (!found) return "";
   const meaning = counts ? `${count(found, counts.noun)} found` : tools ? `${found} running` : `${count(found, "entry", "entries")} with results`;
   return `<span class="badge${tools ? " running" : ""}" title="${meaning}" aria-label="${meaning}">${found}</span>`;

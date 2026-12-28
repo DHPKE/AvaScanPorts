@@ -100,7 +100,7 @@ export function streamOf(table, row) {
 /**
  * The sidebar. A collapsed group shows how many of its entries found something,
  * or with `counts` how many rows that table has. A `child` belongs to the item
- * above it.
+ * above it, whose table lists its rows too unless they are `separate`.
  */
 export const SECTIONS = [
   {
@@ -116,17 +116,14 @@ export const SECTIONS = [
     items: [
       { id: "hosts", title: "All Devices" },
       { id: "services", title: "Services & Ports" },
-      { id: "dante", title: "Dante" },
-      { id: "nmos", title: "NMOS" },
-      { id: "artnet", title: "Art-Net" },
-      { id: "sacn", title: "sACN" },
-      { id: "ndi", title: "NDI" },
-      { id: "projectors", title: "Projectors (PJLink)" },
     ],
   },
   {
     group: "Show Control",
     items: [
+      { id: "artnet", title: "Art-Net" },
+      { id: "sacn", title: "sACN" },
+      { id: "projectors", title: "Projectors (PJLink)" },
       { id: "psn", title: "PosiStageNet" },
       { id: "oscquery", title: "OSCQuery" },
       { id: "ableton-link", title: "Ableton Link" },
@@ -145,7 +142,10 @@ export const SECTIONS = [
       protocol("srt", "SRT"),
       protocol("webrtc", "WebRTC"),
       protocol("mpeg-ts", "MPEG-TS"),
-      { id: "stream-omt", title: "OMT" }, // found over mDNS, so not among the live streams
+      { id: "stream-omt", title: "OMT", child: true, separate: true },
+      { id: "ndi", title: "NDI", child: true, separate: true },
+      { id: "dante", title: "Dante" },
+      { id: "nmos", title: "NMOS" },
       { id: "streams", title: "AES67 / SAP" },
       { id: "ptp", title: "PTP Clocks" },
       { id: "universes", title: "DMX Universes" },
