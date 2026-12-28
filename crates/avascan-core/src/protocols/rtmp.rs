@@ -309,6 +309,10 @@ pub fn captured_command(segment: &[u8]) -> Option<Vec<Value>> {
         let mut start = Vec::new();
         Value::Text((*name).into()).write(&mut start);
         let at = segment.windows(start.len()).position(|w| w == start)?;
+        if at == 0 {
+            // FFmpeg sends the header of a message in a segment of its own.
+            return Some(values(&without_chunk_headers(segment)));
+        }
         // The message starts with a header of 12 bytes, or of 8 on a busy chunk stream.
         [12, 8].into_iter().find_map(|header| {
             let chunks = segment.get(at.checked_sub(header)?..)?;
@@ -318,6 +322,23 @@ pub fn captured_command(segment: &[u8]) -> Option<Vec<Value>> {
                 .then_some(values)
         })
     })
+}
+
+/// A message whose header is missing, without the byte that starts each further chunk.
+fn without_chunk_headers(body: &[u8]) -> Vec<u8> {
+    let (first, rest) = body.split_at(body.len().min(DEFAULT_CHUNK));
+    let further = rest.chunks(1 + DEFAULT_CHUNK).flat_map(|chunk| &chunk[1..]);
+    first.iter().chain(further).copied().collect()
+}
+
+/// Whether a captured TCP segment starts with an audio or video message, as
+/// the first segment of nearly every picture does.
+pub fn starts_with_media(segment: &[u8]) -> bool {
+    let &[first, _, _, _, l1, l2, l3, kind, ..] = segment else {
+        return false;
+    };
+    // Only the two longer kinds of chunk header tell what the message is.
+    first >> 6 < 2 && [l1, l2, l3] != [0; 3] && matches!(kind, kind::AUDIO | kind::VIDEO)
 }
 
 impl ChunkReader<&[u8]> {
@@ -426,6 +447,17 @@ mod tests {
         assert!(url.starts_with("rtmp://10.0.0.5/livelive") && url.len() == 176);
         assert!(captured_command(&segment[..180]).is_none());
         assert!(captured_command(b"play").is_none());
+        // FFmpeg sends the 12 bytes of the header before the rest.
+        assert_eq!(captured_command(&connect()[12..]).unwrap(), values);
+    }
+
+    #[test]
+    fn tells_media_from_the_handshake() {
+        assert!(starts_with_media(&encode(kind::VIDEO, 1, &[0x17, 1])));
+        assert!(!starts_with_media(&connect()));
+        let mut hello = vec![3];
+        hello.resize(1 + HANDSHAKE, 0);
+        assert!(!starts_with_media(&hello));
     }
 
     #[test]

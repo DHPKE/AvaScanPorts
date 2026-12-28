@@ -16,6 +16,8 @@ const streamCheck = (protocol, address, note, login) => ({
   hint: `Plays a stream without showing it, and logs its tracks, bit rate and lost packets until stopped. ${note}`,
 });
 const LOGIN = ["username", "password"];
+/** OMT sources announce themselves, so only the other streams can be saved. */
+const canSave = ({ protocol }) => protocol && protocol !== "OMT";
 
 /** Sends the moving test image of a protocol. */
 const testImage = (protocol, port, use) => ({
@@ -119,7 +121,7 @@ function protocolChoice(kind) {
 const DIRECTIONS = { in: "Received", out: "Sent", info: "Note", error: "Error" };
 const ENDINGS = { lf: "\n", crlf: "\r\n", cr: "\r" };
 
-let env; // { invoke, attempt, save, view, deviceName, openCheck }
+let env; // { invoke, attempt, save, view, deviceName, openCheck, saveStream }
 let log = [];
 /** What was typed on each page and not started yet: kind -> { field id: value }. Never passwords. */
 const drafts = new Map();
@@ -201,6 +203,7 @@ export function renderTool(kind) {
       ${setting}
       ${login}
       <button id="tool-toggle" class="button primary">Start</button>
+      ${canSave(tool) ? `<button id="tool-save-stream" class="button" title="Scans check saved streams every 30 seconds">Save Stream</button>` : ""}
       <span id="tool-status" class="footnote" role="status"></span>
     </div>
     <p class="footnote tool-hint">${escapeHtml(tool.hint)}</p>
@@ -298,6 +301,8 @@ function wire(kind) {
       await update();
     }),
   );
+
+  $("tool-save-stream")?.addEventListener("click", () => env.saveStream({ kind, ...values() }));
 
   env.view.querySelector("[data-choice=protocol]")?.addEventListener("change", (e) => {
     env.openCheck(e.target.value);

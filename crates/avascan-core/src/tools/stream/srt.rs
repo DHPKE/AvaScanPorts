@@ -24,15 +24,11 @@ pub fn check(address: &Address, monitor: &mut Monitor) -> io::Result<()> {
     {
         return Err(invalid("AvaScan can only call an SRT listener"));
     }
-    let stream_id = match address.stream_key.as_str() {
-        "" => address.parameter("streamid").unwrap_or_default(),
-        id => id.to_string(),
-    };
     let caller = Caller {
         socket: rand::random::<u32>() >> 2 | 1,
         sequence: rand::random::<u32>() >> 1,
         latency: LATENCY_MS,
-        stream_id,
+        stream_id: address.stream_id(),
     };
     let socket = UdpSocket::bind("0.0.0.0:0")?;
     socket.connect(address.resolve(0)?)?;
@@ -103,9 +99,10 @@ impl Link<'_, '_> {
                 Some((Packet::Data(data), len)) => {
                     last_media = Instant::now();
                     let payload = &buf[HEADER..len];
-                    self.monitor.tracks(contents(payload, data.encrypted));
                     if let Some(tracks) = mpegts::tracks(payload) {
                         self.monitor.tracks(&tracks);
+                    } else if self.monitor.tracks.borrow().is_empty() {
+                        self.monitor.tracks(contents(payload, data.encrypted));
                     }
                     let lost = sequence.lost_before(data.sequence, srt::SEQUENCE_BITS);
                     self.monitor.packet(payload.len(), lost);

@@ -14,6 +14,7 @@ use serde_json::{json, Map, Value};
 use std::error::Error;
 use std::io::{self, Read};
 use std::net::Ipv4Addr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tiny_http::{Method, Request, Server, StatusCode};
 
@@ -133,6 +134,10 @@ fn main() {
         engine: Engine::new(),
         tools: Tools::default(),
     });
+    // systemd names the service's folder; by hand it is the current one.
+    let folder = std::env::var_os("STATE_DIRECTORY").unwrap_or_default();
+    app.engine
+        .load_streams(PathBuf::from(folder).join("streams.json"));
     let workers: Vec<_> = (0..WORKERS)
         .map(|_| {
             let (server, app) = (server.clone(), app.clone());
@@ -249,6 +254,16 @@ fn run(app: &App, command: &str, args: &Map<String, Value>) -> Result<Value, Str
         }
         "restore_results" => {
             engine.restore();
+            Ok(Value::Null)
+        }
+        "save_stream" => {
+            engine.save_stream(&arg::<ToolConfig>(args, "check")?)?;
+            Ok(Value::Null)
+        }
+        "remove_stream" => {
+            let (protocol, address): (String, String) =
+                (arg(args, "protocol")?, arg(args, "address")?);
+            engine.remove_stream(&protocol, &address)?;
             Ok(Value::Null)
         }
         "start_dhcp" => {
@@ -447,6 +462,11 @@ mod tests {
         let update = run(&app, "tools", &args(json!({ "since": 0 }))).unwrap();
         assert!(update["running"].is_array() && update["log"].is_array());
         assert!(run(&app, "restore_results", &Map::new()).is_ok());
+        let address = "rtsp://10.0.0.5/cam1";
+        let check = args(json!({ "check": { "kind": "rtsp-client", "port": 0, "host": address } }));
+        assert!(run(&app, "save_stream", &check).is_ok());
+        let saved = args(json!({ "protocol": "RTSP", "address": address }));
+        assert!(run(&app, "remove_stream", &saved).is_ok());
         let kind = args(json!({ "kind": "mqtt-broker" }));
         assert!(run(&app, "tool_clear_log", &kind).is_ok());
         assert!(run(&app, "tool_clear_log", &Map::new()).is_err());

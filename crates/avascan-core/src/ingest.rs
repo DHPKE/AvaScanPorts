@@ -341,7 +341,7 @@ pub fn live_stream(state: &mut State, ip: &Ipv4, len: usize) {
     };
     let ((src, dst), sighting) = if let Some(tcp) = ip.tcp() {
         let (src, dst) = ends(tcp.src_port, tcp.dst_port);
-        ((src, dst), live::in_tcp(dst, tcp.payload))
+        ((src, dst), live::in_tcp(src, dst, tcp.payload))
     } else if let Some(udp) = ip.udp() {
         let (src, dst) = ends(udp.src_port, udp.dst_port);
         // Media whose setup was seen counts for the stream that was set up.
@@ -351,7 +351,7 @@ pub fn live_stream(state: &mut State, ip: &Ipv4, len: usize) {
         } else if ip.dst.is_multicast() {
             live::transport_stream(dst, udp.payload)
         } else {
-            live::in_udp(dst, udp.payload)
+            live::in_udp(src, dst, udp.payload)
         };
         ((src, dst), sighting)
     } else {
@@ -388,6 +388,14 @@ fn record_live_stream(state: &mut State, ends: live::Ends, sighting: live::Sight
         return;
     }
     let (server, client) = ends;
+    // WebRTC peers do not tell which one is the server.
+    let is_own_check = [(server, client), (client, server)].iter().any(|(a, b)| {
+        let check = (sighting.protocol, *a.ip(), *b.ip());
+        state.own_checks.contains(&check)
+    });
+    if is_own_check {
+        return;
+    }
     if let Some((server_port, client_port)) = sighting.media_ports {
         let media = (
             SocketAddrV4::new(*server.ip(), server_port),

@@ -1,6 +1,6 @@
 // The details panel: every column of the selected row, and what can be done with it.
 
-import { ICONS, cell, isMonoColumn, layoutOf } from "./sections.js";
+import { ICONS, cell, isMonoColumn, layoutOf, streamOf } from "./sections.js";
 import { escapeHtml, isIp, patch } from "./dom.js";
 import { linkButtons } from "./table.js";
 import { TOOLS } from "./tools.js";
@@ -29,10 +29,13 @@ function devicesNamedIn(issues, row, hosts) {
 export function drawInspector({ title, body }, table, row, { gone, hosts }) {
   title.textContent = cell(table, row, layoutOf(table).primary) || row.cells[0] || table.title;
   const device = deviceOf(table, row);
+  const stream = streamOf(table, row);
   const actions = [
     device && `<button class="action-button" data-action="analyze" title="Record and decode this device's packets">${ICONS.protocols}Analyze Packets</button>`,
     linkButtons(row.links),
     device && clientMenu(),
+    stream?.address && `<button class="action-button" data-action="check-stream" title="Open the check with this address">Check Stream</button>`,
+    stream?.saved && `<button class="action-button" data-action="remove-stream" title="Stop checking this stream">Remove</button>`,
     `<button class="action-button" data-action="copy" title="Copy this row">Copy</button>`,
   ];
   const related = table.id === "issues" && hosts ? devicesNamedIn(table, row, hosts) : [];

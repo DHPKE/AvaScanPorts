@@ -61,7 +61,7 @@ pub fn parse(buf: &[u8]) -> Option<Message> {
             b"sess" => message.session = Some(hex_colon(value.get(..8)?)),
             b"tmln" => {
                 let micros_per_beat = bytes(value, 0).map(i64::from_be_bytes)?;
-                message.tempo = (micros_per_beat > 0).then(|| 60e6 / micros_per_beat as f64);
+                message.tempo = (micros_per_beat > 0).then_some(60e6 / micros_per_beat as f64);
             }
             b"stst" => message.playing = Some(*value.first()? != 0),
             b"mep4" => {

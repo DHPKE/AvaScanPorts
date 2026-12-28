@@ -1,6 +1,7 @@
 //! Recognises live streams (RTSP, RTMP, HLS, SRT, WebRTC) in captured
-//! traffic from the packets that set them up, and MPEG-TS, which is sent
-//! without a setup, from its media.
+//! traffic from the packets that set them up. RTSP, RTMP and SRT streams that
+//! were already running show by their media, as does MPEG-TS, which is sent
+//! without a setup.
 
 use super::{mpegts, rtmp, sdp, srt, stun};
 use std::net::SocketAddrV4;
@@ -14,12 +15,15 @@ pub const PROTOCOLS: [(&str, &str, &str); 6] = [
     ("stream-webrtc", "WebRTC Streams", WEBRTC),
     ("stream-mpeg-ts", "MPEG-TS Streams", MPEG_TS),
 ];
-const RTSP: &str = "RTSP";
-const RTMP: &str = "RTMP";
+pub const RTSP: &str = "RTSP";
+pub const RTMP: &str = "RTMP";
 pub const HLS: &str = "HLS";
-const SRT: &str = "SRT";
-const WEBRTC: &str = "WebRTC";
-const MPEG_TS: &str = "MPEG-TS";
+pub const SRT: &str = "SRT";
+pub const WEBRTC: &str = "WebRTC";
+pub const MPEG_TS: &str = "MPEG-TS";
+
+/// Usual ports of RTSP servers.
+const RTSP_PORTS: [u16; 2] = [554, 8554];
 
 /// The server's and the client's end of a stream. HLS clients count without
 /// their port, which changes with every connection.
@@ -37,25 +41,54 @@ pub struct Sighting {
     pub details: Option<String>,
     /// UDP ports of server and client for the media, when it has its own flow.
     pub media_ports: Option<(u16, u16)>,
+    /// The packet is part of the media itself.
+    pub is_media: bool,
 }
 
 impl Sighting {
+    /// Media of a stream whose setup was not seen. Servers wait on a fixed
+    /// port, which is lower than the ones clients get.
+    fn of_media(protocol: &'static str, src: SocketAddrV4, dst: SocketAddrV4) -> Self {
+        Self {
+            protocol,
+            from_server: Some(src.port() < dst.port()),
+            is_media: true,
+            ..Default::default()
+        }
+    }
+
     /// Whether this shows a stream by itself. A server's answer does not, as
     /// anybody may have asked, such as a port scan.
     pub fn reveals_stream(&self) -> bool {
-        self.from_server != Some(true) || self.protocol == MPEG_TS
+        self.from_server != Some(true) || self.is_media
     }
 }
 
-/// Looks at a TCP segment sent to `dst`.
-pub fn in_tcp(dst: SocketAddrV4, segment: &[u8]) -> Option<Sighting> {
+/// Looks at a TCP segment sent from `src` to `dst`.
+pub fn in_tcp(src: SocketAddrV4, dst: SocketAddrV4, segment: &[u8]) -> Option<Sighting> {
     rtsp(segment)
         .or_else(|| hls(dst, segment))
         .or_else(|| rtmp(segment))
+        .or_else(|| {
+            let port = src.port().min(dst.port());
+            let protocol = if RTSP_PORTS.contains(&port) && starts_with_rtp(segment) {
+                RTSP
+            } else if port == rtmp::PORT && rtmp::starts_with_media(segment) {
+                RTMP
+            } else {
+                return None;
+            };
+            Some(Sighting::of_media(protocol, src, dst))
+        })
 }
 
-/// Looks at a UDP datagram sent to `dst`.
-pub fn in_udp(dst: SocketAddrV4, datagram: &[u8]) -> Option<Sighting> {
+/// Whether a segment starts with a media packet inside an RTSP connection.
+fn starts_with_rtp(segment: &[u8]) -> bool {
+    matches!(segment, [b'$', _, _, _, version, ..] if version >> 6 == 2)
+}
+
+/// Looks at a UDP datagram sent from `src` to `dst`.
+pub fn in_udp(src: SocketAddrV4, dst: SocketAddrV4, datagram: &[u8]) -> Option<Sighting> {
     if let Some(message) = stun::parse(datagram) {
         return (message.ice && message.is_request()).then(|| Sighting {
             protocol: WEBRTC,
@@ -65,8 +98,10 @@ pub fn in_udp(dst: SocketAddrV4, datagram: &[u8]) -> Option<Sighting> {
     if let Some(sighting) = transport_stream(dst, datagram) {
         return Some(sighting);
     }
-    let srt::Packet::Handshake(handshake) = srt::parse(datagram)? else {
-        return None;
+    let handshake = match srt::parse(datagram)? {
+        srt::Packet::Handshake(handshake) => handshake,
+        srt::Packet::Data(_) => return Some(Sighting::of_media(SRT, src, dst)),
+        _ => return None,
     };
     // Callers knock on closed ports too; the second step shows that somebody is in.
     if handshake.kind != srt::CONCLUSION && handshake.rejection().is_none() {
@@ -87,7 +122,7 @@ pub fn in_udp(dst: SocketAddrV4, datagram: &[u8]) -> Option<Sighting> {
         from_server: Some(handshake.answer),
         address,
         details: (!details.is_empty()).then_some(details),
-        media_ports: None,
+        ..Default::default()
     })
 }
 
@@ -109,7 +144,8 @@ pub fn transport_stream(dst: SocketAddrV4, datagram: &[u8]) -> Option<Sighting> 
         from_server: Some(true),
         address: Some(format!("{scheme}://{dst}")),
         details: mpegts::tracks(content.packets),
-        media_ports: None,
+        is_media: true,
+        ..Default::default()
     })
 }
 
@@ -140,6 +176,7 @@ fn rtsp(segment: &[u8]) -> Option<Sighting> {
         address,
         details: (!tracks.is_empty()).then(|| sdp::describe(&tracks)),
         media_ports: port("server_port=").zip(port("client_port=")),
+        is_media: false,
     })
 }
 
@@ -180,7 +217,7 @@ fn rtmp(segment: &[u8]) -> Option<Sighting> {
         from_server: Some(matches!(name, "onStatus" | "_error")),
         address,
         details: details.map(str::to_string),
-        media_ports: None,
+        ..Default::default()
     })
 }
 
@@ -220,10 +257,11 @@ mod tests {
     use super::*;
     use std::net::Ipv4Addr;
 
+    const SRC: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 9), 50000);
     const DST: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 5), 8888);
 
     fn tcp(segment: &str) -> Option<Sighting> {
-        in_tcp(DST, segment.as_bytes())
+        in_tcp(SRC, DST, segment.as_bytes())
     }
 
     #[test]
@@ -254,25 +292,46 @@ mod tests {
     #[test]
     fn reads_srt_and_webrtc() {
         let check = stun::connectivity_check([1; 12], "a:b", "c");
-        assert_eq!(in_udp(DST, &check).unwrap().protocol, "WebRTC");
+        assert_eq!(in_udp(SRC, DST, &check).unwrap().protocol, "WebRTC");
         let caller = srt::Caller {
             socket: 1,
             sequence: 1,
             latency: 120,
             stream_id: "read:cam1:me:pw".into(),
         };
-        assert_eq!(in_udp(DST, &caller.induction()), None);
+        assert_eq!(in_udp(SRC, DST, &caller.induction()), None);
         let welcome = srt::Handshake {
             extension: 0x4a17,
             ..Default::default()
         };
-        let call = in_udp(DST, &caller.conclusion(&welcome).unwrap()).unwrap();
+        let call = in_udp(SRC, DST, &caller.conclusion(&welcome).unwrap()).unwrap();
         assert_eq!((call.protocol, call.from_server), ("SRT", Some(false)));
         assert_eq!(
             call.address.as_deref(),
             Some("srt://10.0.0.5:8888?streamid=read:cam1")
         );
-        assert_eq!(in_udp(DST, &[0; 40]), None);
+        assert_eq!(in_udp(SRC, DST, &[0; 40]), None);
+    }
+
+    #[test]
+    fn finds_running_streams_by_their_media() {
+        let server = |port| SocketAddrV4::new(*DST.ip(), port);
+        let rtp = b"$\0\0\x0c\x80\x60 and the rest";
+        let video = [0x46, 0, 0, 0x28, 0, 0x1f, 0xe5, 9];
+        for (protocol, port, segment) in [(RTSP, 8554, &rtp[..]), (RTMP, 1935, &video)] {
+            let played = in_tcp(server(port), SRC, segment).unwrap();
+            assert_eq!(
+                (played.protocol, played.from_server),
+                (protocol, Some(true))
+            );
+            assert!(played.reveals_stream());
+            let published = in_tcp(SRC, server(port), segment).unwrap();
+            assert_eq!(published.from_server, Some(false));
+            assert_eq!(in_tcp(server(80), SRC, segment), None);
+        }
+        let srt = [&[0; 16][..], &mpegts::tests::packet(256, 0)].concat();
+        let sighting = in_udp(server(8890), SRC, &srt).unwrap();
+        assert_eq!((sighting.protocol, sighting.from_server), (SRT, Some(true)));
     }
 
     #[test]
@@ -282,13 +341,13 @@ mod tests {
             mpegts::tests::program_map_packet(),
         ]
         .concat();
-        let stream = in_udp(DST, &packets).unwrap();
+        let stream = in_udp(SRC, DST, &packets).unwrap();
         assert!(stream.reveals_stream());
         assert_eq!(stream.address.as_deref(), Some("udp://10.0.0.5:8888"));
         assert!(stream.details.unwrap().starts_with("H264 video"));
         let rtp = [&[0x80, 33], &[0; 10][..], &packets].concat();
-        let address = in_udp(DST, &rtp).unwrap().address;
+        let address = in_udp(SRC, DST, &rtp).unwrap().address;
         assert_eq!(address.as_deref(), Some("rtp://10.0.0.5:8888"));
-        assert_eq!(in_udp(DST, &packets[..188]), None);
+        assert_eq!(in_udp(SRC, DST, &packets[..188]), None);
     }
 }

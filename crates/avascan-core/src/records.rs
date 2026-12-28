@@ -4,6 +4,7 @@ use crate::names::Names;
 use crate::protocols::ptp::{GrandmasterInfo, Version};
 use crate::protocols::{clx, psn};
 use crate::sockets::Transport;
+use crate::tools::{stream::Sample, Kind};
 use crate::util::{ago, bitrate, count, hex_colon, join, size, timeticks};
 use crate::workers::ports::service_name;
 use serde::Serialize;
@@ -164,6 +165,8 @@ pub struct Service {
     pub port: u16,
     pub name: &'static str,
     pub detail: String,
+    /// The streaming protocols it serves.
+    pub streams: Vec<&'static str>,
     pub last_seen: Instant,
 }
 
@@ -249,19 +252,24 @@ pub struct LiveStream {
     pub last_seen: Instant,
 }
 
+/// The columns of everything listed among the live streams.
+const STREAM_COLUMNS: &[&str] = &[
+    "Protocol",
+    "Status",
+    "Server Address",
+    "Client Address",
+    "Stream",
+    "Details",
+    "Rate",
+    "Last Seen",
+];
+
 impl Row for LiveStream {
-    const COLUMNS: &'static [&'static str] = &[
-        "Protocol",
-        "Server Address",
-        "Client Address",
-        "Stream",
-        "Details",
-        "Rate",
-        "Last Seen",
-    ];
+    const COLUMNS: &'static [&'static str] = STREAM_COLUMNS;
     fn cells(&self, now: Instant) -> Vec<String> {
         vec![
             self.protocol.to_string(),
+            "In traffic".into(),
             self.server.to_string(),
             match self.client.port() {
                 0 => self.client.ip().to_string(),
@@ -271,6 +279,63 @@ impl Row for LiveStream {
             self.details.clone(),
             bitrate(self.meter.bits_per_sec),
             ago(now - self.last_seen),
+        ]
+    }
+}
+
+/// A server that answered in a streaming protocol. It does not tell which
+/// streams it has.
+#[derive(Debug, Clone)]
+pub struct StreamServer<'a> {
+    pub protocol: &'static str,
+    pub service: &'a Service,
+}
+
+impl Row for StreamServer<'_> {
+    const COLUMNS: &'static [&'static str] = STREAM_COLUMNS;
+    fn cells(&self, now: Instant) -> Vec<String> {
+        let Service { ip, port, .. } = self.service;
+        vec![
+            self.protocol.to_string(),
+            "Server".into(),
+            format!("{ip}:{port}"),
+            String::new(),
+            String::new(),
+            self.service.detail.clone(),
+            String::new(),
+            ago(now - self.service.last_seen),
+        ]
+    }
+}
+
+/// A stream the user saved, with the result of its last check.
+#[derive(Debug, Clone)]
+pub struct SavedStream {
+    pub kind: Kind,
+    pub protocol: &'static str,
+    pub address: String,
+    pub checked: Option<(Instant, Result<Sample, String>)>,
+    pub last_online: Option<Instant>,
+}
+
+impl Row for SavedStream {
+    const COLUMNS: &'static [&'static str] = STREAM_COLUMNS;
+    fn cells(&self, now: Instant) -> Vec<String> {
+        let (status, details, rate) = match &self.checked {
+            None => ("Not checked", String::new(), None),
+            Some((_, Ok(sample))) => ("Online", sample.tracks.clone(), sample.bits_per_sec),
+            Some((_, Err(reason))) => ("Offline", reason.clone(), None),
+        };
+        let server = self.address.split_once("://").map_or("", |(_, rest)| rest);
+        vec![
+            self.protocol.to_string(),
+            status.into(),
+            server.split(['/', '?']).next().unwrap_or_default().into(),
+            String::new(),
+            self.address.clone(),
+            details,
+            rate.map(bitrate).unwrap_or_default(),
+            self.last_online.map(|at| ago(now - at)).unwrap_or_default(),
         ]
     }
 }

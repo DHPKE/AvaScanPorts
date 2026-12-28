@@ -1,6 +1,6 @@
 // AvaScan front end: polls the Rust engine for snapshots and renders them.
 
-import { ICONS, OMT_HINT, PROTOCOL_PAGES, SECTIONS, STREAMS_HINT, VENDOR_ICONS, cell, isProtocol, keywordsOf, protocolTool, sectionOfCheck } from "./sections.js";
+import { ICONS, OMT_HINT, PROTOCOL_PAGES, SECTIONS, STREAMS_HINT, VENDOR_ICONS, cell, isProtocol, keywordsOf, protocolTool, sectionOfCheck, streamOf } from "./sections.js";
 import { copyText, count, escapeHtml, patch } from "./dom.js";
 import { describeRows, drawTable, linesOf, matchingRows, revealLine, toCsv } from "./table.js";
 import { deviceOf, drawInspector, rowText } from "./inspector.js";
@@ -287,6 +287,17 @@ function openCheck(kind) {
   selectSection(sectionOfCheck(kind));
 }
 
+/** Saves the stream a check is set to, so that scans check it. */
+async function saveStream(check) {
+  if (await attempt(() => invoke("save_stream", { check }))) showToast("Stream saved. Scans check it from now on.", { kind: "note" });
+  await refresh();
+}
+
+async function removeStream({ protocol, address }) {
+  if (await attempt(() => invoke("remove_stream", { protocol, address }))) closeInspector();
+  await refresh();
+}
+
 function renderAnalyzerPage() {
   const { ip, name } = analyzedDevice();
   setTitle("Packet Analyzer", name ? `${ip} · ${name}` : ip);
@@ -511,6 +522,12 @@ ui.inspectorBody.addEventListener("click", (e) => {
   else if (action === "copy") {
     copyText(rowText(table, state.selected.row));
     showToast("Copied", { kind: "note" });
+  } else if (action === "check-stream") {
+    const { kind, address } = streamOf(table, state.selected.row);
+    prefillTool(kind, address);
+    openCheck(kind);
+  } else if (action === "remove-stream") {
+    removeStream(streamOf(table, state.selected.row));
   } else if (action === "show-host") {
     selectSection("hosts");
     setFilter("");
@@ -705,7 +722,7 @@ async function poll() {
 document.body.classList.toggle("platform-macos", !!window.__TAURI__ && navigator.userAgent.includes("Mac"));
 loadOptions();
 initApps({ invoke, toast: showToast });
-initTools({ invoke, attempt, save, view: ui.view, deviceName, openCheck });
+initTools({ invoke, attempt, save, view: ui.view, deviceName, openCheck, saveStream });
 initAnalyzer({
   invoke,
   attempt,

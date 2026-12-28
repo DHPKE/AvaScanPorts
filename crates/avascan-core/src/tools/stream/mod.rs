@@ -10,13 +10,13 @@ mod srt;
 mod webrtc;
 
 use super::{udp, Ctx, Kind, Runner, ToolConfig};
-use crate::protocols::live;
+use crate::protocols::{live, srt as srt_protocol};
 use crate::util::bitrate;
 use percent_encoding::percent_decode_str;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use ureq::tls::TlsConfig;
@@ -29,6 +29,8 @@ const POLL: Duration = Duration::from_millis(200);
 const REPORT_INTERVAL: Duration = Duration::from_secs(5);
 /// Wait before connecting again after a stream failed.
 const RETRY: Duration = Duration::from_secs(5);
+/// How long a stream plays to see how it is doing.
+const SAMPLE: Duration = Duration::from_secs(2);
 
 type Check = fn(&Address, &mut Monitor) -> io::Result<()>;
 
@@ -50,15 +52,8 @@ const TRANSPORT_STREAM: &[&str] = &["udp", "rtp"];
 /// Starts to check the stream whose address is the tool's `host`, and keeps
 /// at it until stopped: a stream that fails is tried again.
 pub fn client(config: &ToolConfig) -> io::Result<Runner> {
-    let (check, schemes, example) = check_of(config.kind);
-    let address = Address::parse(&config.host, &config.username, &config.password)
-        .ok()
-        .filter(|address| schemes.contains(&address.url.scheme()))
-        .ok_or_else(|| invalid(format!("Enter the full address, such as {example}")))?;
-    let address = Address {
-        stream_key: config.stream_key.trim().to_string(),
-        ..address
-    };
+    let check = check_of(config.kind).0;
+    let address = Address::of(config)?;
     Ok(Box::new(move |ctx| {
         let shown = live::public_url(address.url.as_str());
         let mut said = BTreeSet::new();
@@ -84,6 +79,82 @@ pub fn client(config: &ToolConfig) -> io::Result<Runner> {
     }))
 }
 
+/// The protocol a tool checks, if its streams can be saved. OMT sources
+/// announce themselves, so there is no need to.
+pub fn protocol_of(kind: Kind) -> Option<&'static str> {
+    Some(match kind {
+        Kind::RtspClient => live::RTSP,
+        Kind::RtmpClient => live::RTMP,
+        Kind::HlsClient => live::HLS,
+        Kind::SrtClient => live::SRT,
+        Kind::WebrtcClient => live::WEBRTC,
+        Kind::MpegTsClient => live::MPEG_TS,
+        _ => return None,
+    })
+}
+
+/// The address of the stream a check is set to, refused if it has a secret.
+pub fn address_to_save(config: &ToolConfig) -> io::Result<String> {
+    let address = Address::of(config)?;
+    if !address.username.is_empty() || !address.password.is_empty() {
+        return Err(invalid(
+            "Streams with a login cannot be saved, as AvaScan does not store passwords",
+        ));
+    }
+    let mut text = config.host.trim().to_string();
+    if config.kind == Kind::SrtClient {
+        let id = address.stream_id();
+        if srt_protocol::public_stream_id(&id) != id {
+            return Err(invalid(
+                "This stream ID holds more than the stream, such as a login, which AvaScan does not store",
+            ));
+        }
+        if !address.stream_key.is_empty() {
+            let separator = if address.url.query().is_some() {
+                '&'
+            } else {
+                '?'
+            };
+            text += &format!("{separator}streamid={id}");
+        }
+    } else if !address.stream_key.is_empty() {
+        return Err(invalid(
+            "Stream keys are not stored: leave the key empty and add the stream to the address, as in rtmp://host/live/stream1",
+        ));
+    }
+    Ok(text)
+}
+
+/// How a stream did in a short check.
+#[derive(Debug, Clone, Default)]
+pub struct Sample {
+    pub tracks: String,
+    pub bits_per_sec: Option<f64>,
+}
+
+/// Plays a stream for a moment, or says why it does not play.
+pub fn sample(kind: Kind, address: &str) -> io::Result<Sample> {
+    let address = Address::parse(address, "", "")?;
+    let ctx = Ctx::detached(kind);
+    let mut monitor = Monitor::new(&ctx, "", BTreeSet::new());
+    monitor.is_sample = true;
+    let result = (check_of(kind).0)(&address, &mut monitor);
+    // What ends a stream that played does not matter here.
+    if !monitor.played {
+        result?;
+    }
+    Ok(Sample {
+        bits_per_sec: monitor.rate.or(monitor.measured_rate()),
+        tracks: monitor.tracks.into_inner(),
+    })
+}
+
+/// The server a stream comes from.
+pub fn server(address: &str) -> Option<IpAddr> {
+    let address = Address::parse(address, "", "").ok()?;
+    Some(address.resolve(0).ok()?.ip())
+}
+
 /// Where to send an MPEG transport stream, and whether in RTP.
 pub(super) fn transport_stream_address(text: &str) -> io::Result<(SocketAddr, bool)> {
     let address = Address::parse(text, "", "").ok();
@@ -107,6 +178,19 @@ struct Address {
 }
 
 impl Address {
+    /// The address, login and key a check is set to.
+    fn of(config: &ToolConfig) -> io::Result<Self> {
+        let (_, schemes, example) = check_of(config.kind);
+        let address = Self::parse(&config.host, &config.username, &config.password)
+            .ok()
+            .filter(|address| schemes.contains(&address.url.scheme()))
+            .ok_or_else(|| invalid(format!("Enter the full address, such as {example}")))?;
+        Ok(Self {
+            stream_key: config.stream_key.trim().to_string(),
+            ..address
+        })
+    }
+
     /// The login fields win over a login inside the address.
     fn parse(text: &str, username: &str, password: &str) -> io::Result<Self> {
         // Players write udp://@group:port, and udp://@:port for this computer.
@@ -149,6 +233,14 @@ impl Address {
         pairs.find(|(k, _)| k == name).map(|(_, v)| v.into_owned())
     }
 
+    /// The SRT stream ID, from its own field or the address.
+    fn stream_id(&self) -> String {
+        match self.stream_key.as_str() {
+            "" => self.parameter("streamid").unwrap_or_default(),
+            id => id.to_string(),
+        }
+    }
+
     /// The value of a basic `Authorization` header, if there is a login.
     fn basic_login(&self) -> Option<String> {
         (!self.username.is_empty()).then(|| super::basic_login(&self.username, &self.password))
@@ -178,6 +270,13 @@ struct Monitor<'a> {
     /// What was logged since media last arrived, so attempts that keep
     /// failing in the same way are logged once.
     said: RefCell<BTreeSet<String>>,
+    /// The tracks found last.
+    tracks: RefCell<String>,
+    /// The bit rate when it does not follow from the time media takes to
+    /// arrive, as with HLS.
+    rate: Option<f64>,
+    /// Ends the check once media played for a moment.
+    is_sample: bool,
 }
 
 impl<'a> Monitor<'a> {
@@ -192,11 +291,15 @@ impl<'a> Monitor<'a> {
             numbered: false,
             since: Instant::now(),
             said: RefCell::new(said),
+            tracks: RefCell::default(),
+            rate: None,
+            is_sample: false,
         }
     }
 
     fn running(&self) -> bool {
-        self.ctx.running()
+        let seen_enough = self.is_sample && self.played && self.since.elapsed() >= SAMPLE;
+        self.ctx.running() && !seen_enough
     }
 
     fn info(&self, text: impl Into<String>) {
@@ -219,6 +322,7 @@ impl<'a> Monitor<'a> {
 
     fn tracks(&self, tracks: &str) {
         if !tracks.is_empty() {
+            self.tracks.replace(tracks.to_string());
             self.found(format!("Carries {tracks}"));
         }
     }
@@ -249,9 +353,14 @@ impl<'a> Monitor<'a> {
         self.media(bytes);
     }
 
+    /// Bits per second since the last report, once media arrived.
+    fn measured_rate(&self) -> Option<f64> {
+        (self.bytes > 0).then(|| self.bytes as f64 * 8.0 / self.since.elapsed().as_secs_f64())
+    }
+
     /// Logs the bit rate and the losses since the last report.
     fn report(&mut self) {
-        let rate = bitrate(self.bytes as f64 * 8.0 / self.since.elapsed().as_secs_f64());
+        let rate = bitrate(self.measured_rate().unwrap_or_default());
         let losses = match (self.numbered, self.lost) {
             (false, _) => String::new(),
             (true, 0) => format!(", {} packets, none lost", self.packets),
@@ -393,6 +502,41 @@ mod tests {
         assert!(!accepts(Kind::SrtClient, "rtsp://10.0.0.5/cam1"));
         assert!(!accepts(Kind::RtspClient, "rtsp:///cam1"));
         assert!(accepts(Kind::MpegTsClient, "rtp://@:5000"));
+    }
+
+    #[test]
+    fn samples_the_test_images() {
+        use crate::tools::{tests::free_port, Tools};
+        let tools = Tools::default();
+        for (server, client, address) in [
+            (
+                Kind::RtspServer,
+                Kind::RtspClient,
+                "rtsp://127.0.0.1:PORT/test",
+            ),
+            (
+                Kind::RtmpServer,
+                Kind::RtmpClient,
+                "rtmp://127.0.0.1:PORT/live/test",
+            ),
+            (Kind::SrtServer, Kind::SrtClient, "srt://127.0.0.1:PORT"),
+            (
+                Kind::HlsServer,
+                Kind::HlsClient,
+                "http://127.0.0.1:PORT/test.m3u8",
+            ),
+        ] {
+            let port = free_port();
+            let address = address.replace("PORT", &port.to_string());
+            assert!(sample(client, &address).is_err(), "{address}");
+            tools.start(ToolConfig::new(server, port)).unwrap();
+            let sample = sample(client, &address).unwrap();
+            assert!(sample.tracks.contains("264"), "{address}: {sample:?}");
+            assert!(
+                sample.bits_per_sec.unwrap() > 1000.0,
+                "{address}: {sample:?}"
+            );
+        }
     }
 
     #[test]

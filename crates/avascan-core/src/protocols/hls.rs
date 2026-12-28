@@ -37,6 +37,8 @@ pub struct Segment {
     pub duration: Duration,
     /// Only a part of the file at `uri`.
     pub partial: bool,
+    /// Missing on the server, as at the start of a stream.
+    pub gap: bool,
 }
 
 pub fn parse(text: &str) -> Option<Playlist> {
@@ -72,6 +74,7 @@ pub fn parse(text: &str) -> Option<Playlist> {
                 media.encryption = attribute(value, "METHOD").filter(|method| method != "NONE");
             }
             "#EXT-X-BYTERANGE" => segment.partial = true,
+            "#EXT-X-GAP" => segment.gap = true,
             "#EXTINF" => segment.duration = seconds(value.split(',').next().unwrap_or_default()),
             _ if line.starts_with('#') => {}
             _ => match variant.take() {
@@ -130,7 +133,7 @@ mod tests {
     #[test]
     fn reads_media_playlists() {
         let text = "#EXTM3U\r\n#EXT-X-TARGETDURATION:4\r\n#EXT-X-MEDIA-SEQUENCE:7\r\n\
-            #EXT-X-KEY:METHOD=AES-128,URI=\"key\"\r\n#EXTINF:3.5,title\r\na.ts\r\n#EXTINF:-1\r\nb.ts\r\n";
+            #EXT-X-KEY:METHOD=AES-128,URI=\"key\"\r\n#EXT-X-GAP\r\n#EXTINF:3.5,title\r\na.ts\r\n#EXTINF:-1\r\nb.ts\r\n";
         let Some(Playlist::Media(media)) = parse(text) else {
             panic!("not a media playlist");
         };
@@ -140,6 +143,7 @@ mod tests {
         );
         assert_eq!(media.segments[0].duration, Duration::from_millis(3500));
         assert_eq!(media.segments[1].duration, Duration::ZERO);
+        assert!(media.segments[0].gap && !media.segments[1].gap);
         assert_eq!(media.encryption.as_deref(), Some("AES-128"));
         assert_eq!(parse("<html>"), None);
     }
