@@ -5,9 +5,11 @@ use crate::dhcp_server::{DhcpConfig, DhcpServer};
 use crate::inventory::{Inventory, State, Table};
 use crate::net::{self, NetInterface};
 use crate::protocols::snmp::MAX_COMMUNITY;
+use crate::tools::ToolConfig;
 use crate::workers::{self, Ctx};
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -125,6 +127,24 @@ impl Engine {
         if let Some(results) = lock(&self.cleared).take() {
             self.inventory.lock().replace(results);
         }
+    }
+
+    /// Reads the streams saved in `file` and keeps later changes there.
+    pub fn load_streams(&self, file: PathBuf) {
+        let shown = file.display().to_string();
+        if let Err(e) = self.inventory.saved_streams.load(file) {
+            let problem = format!("Cannot read the saved streams in {shown}: {e}");
+            self.inventory.log("Warning", problem);
+        }
+    }
+
+    /// Saves the stream a check is set to; scans check it from then on.
+    pub fn save_stream(&self, check: &ToolConfig) -> Result<(), String> {
+        self.inventory.saved_streams.add(check)
+    }
+
+    pub fn remove_stream(&self, protocol: &str, address: &str) -> Result<(), String> {
+        self.inventory.saved_streams.remove(protocol, address)
     }
 
     /// Renders the current state.

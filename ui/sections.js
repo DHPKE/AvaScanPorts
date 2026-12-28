@@ -83,8 +83,19 @@ export const keywordsOf = ({ id }) => `${KEYWORDS[id] ?? ""} ${isProtocol(id) ? 
 
 /** What the empty pages of streams say about finding them. */
 export const STREAMS_HINT =
-  "Lists the streams that pass this computer during a scan. This needs packet capture, and a mirror port on the switch to see streams between other devices.";
+  "A scan lists the streaming servers it finds, the streams you saved, and those that pass this computer. Servers do not tell which streams they have, so save the address of a stream to have it checked.";
 export const OMT_HINT = "Lists the Open Media Transport sources that announce themselves on this network during a scan.";
+
+const SAVED_STATUS = ["Online", "Offline", "Not checked"];
+const SCHEMES = { RTSP: "rtsp", RTMP: "rtmp", HLS: "http", SRT: "srt", WebRTC: "http" };
+
+/** What a row of the live streams describes: { kind, protocol, address, saved }, or null for other tables. */
+export function streamOf(table, row) {
+  if (table.id !== "live-streams" && (!isProtocol(table.id) || table.id === "stream-omt")) return null;
+  const [protocol, status, server, address] = ["Protocol", "Status", "Server Address", "Stream"].map((c) => cell(table, row, c));
+  const start = status === "Server" ? `${SCHEMES[protocol]}://${server}` : ""; // the user adds which stream
+  return { kind: `${protocol.toLowerCase()}-client`, protocol, address: address || start, saved: SAVED_STATUS.includes(status) };
+}
 
 /**
  * The sidebar. A collapsed group shows how many of its entries found something,

@@ -16,14 +16,17 @@ const web = (ip, port = 80) => ({ label: "Open Web Interface", url: `http://${ip
 const ssh = (ip) => ({ label: "Open SSH Terminal", url: `ssh://${ip}:22` });
 const vnc = (ip) => ({ label: "Open VNC Connection", url: `vnc://${ip}:5900` });
 
-const STREAM_COLUMNS = ["Protocol", "Server Address", "Client Address", "Stream", "Details", "Rate", "Last Seen"];
+const STREAM_COLUMNS = ["Protocol", "Status", "Server Address", "Client Address", "Stream", "Details", "Rate", "Last Seen"];
 const STREAMS = [
-  [["RTSP", "192.168.10.60:554", "192.168.10.21:51512", "rtsp://192.168.10.60/stream1", "H264 video, AAC/48000/2 audio", "8.12 Mb/s", "0s"]],
-  [["RTMP", "192.168.10.70:1935", "192.168.10.91:50210", "rtmp://192.168.10.70/live", "Publishing", "6.03 Mb/s", "0s"]],
-  [["HLS", "192.168.10.70:8080", "192.168.10.33", "http://192.168.10.70:8080/show/index.m3u8", "", "4.40 Mb/s", "2s"]],
-  [["SRT", "192.168.10.70:8890", "192.168.10.92:42817", "srt://192.168.10.70:8890?streamid=read:show", "120 ms latency, AES-128", "10.21 Mb/s", "0s"]],
-  [["WebRTC", "192.168.10.70:8189", "192.168.10.34:60122", "", "", "2.51 Mb/s", "0s"]],
-  [["MPEG-TS", "192.168.10.71:40212", "239.1.1.1:5000", "udp://239.1.1.1:5000", "H264 video, AAC audio", "6.20 Mb/s", "0s"]],
+  [["RTSP", "Online", "192.168.10.60:554", "", "rtsp://192.168.10.60/stream2", "H264 video", "4.02 Mb/s", "12s"]],
+  [["SRT", "Offline", "192.168.10.70:8890", "", "srt://192.168.10.70:8890?streamid=read:backup", "Rejected: stream not found", "", ""]],
+  [["RTMP", "Server", "192.168.10.70:1935", "", "", "", "", "1m"]],
+  [["RTSP", "In traffic", "192.168.10.60:554", "192.168.10.21:51512", "rtsp://192.168.10.60/stream1", "H264 video, AAC/48000/2 audio", "8.12 Mb/s", "0s"]],
+  [["RTMP", "In traffic", "192.168.10.70:1935", "192.168.10.91:50210", "rtmp://192.168.10.70/live", "Publishing", "6.03 Mb/s", "0s"]],
+  [["HLS", "In traffic", "192.168.10.70:8080", "192.168.10.33", "http://192.168.10.70:8080/show/index.m3u8", "", "4.40 Mb/s", "2s"]],
+  [["SRT", "In traffic", "192.168.10.70:8890", "192.168.10.92:42817", "srt://192.168.10.70:8890?streamid=read:show", "120 ms latency, AES-128", "10.21 Mb/s", "0s"]],
+  [["WebRTC", "In traffic", "192.168.10.70:8189", "192.168.10.34:60122", "", "", "2.51 Mb/s", "0s"]],
+  [["MPEG-TS", "In traffic", "192.168.10.71:40212", "239.1.1.1:5000", "udp://239.1.1.1:5000", "H264 video, AAC audio", "6.20 Mb/s", "0s"]],
 ];
 
 const VENDORS = [

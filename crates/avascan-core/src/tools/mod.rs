@@ -16,7 +16,7 @@ mod opcua;
 mod osc;
 mod pjlink;
 mod snmp_traps;
-mod stream;
+pub(crate) mod stream;
 mod syslog;
 mod tcp;
 mod test_image;
@@ -154,7 +154,7 @@ pub struct ToolConfig {
 
 #[cfg(test)]
 impl ToolConfig {
-    fn new(kind: Kind, port: u16) -> Self {
+    pub(crate) fn new(kind: Kind, port: u16) -> Self {
         Self {
             kind,
             port,
@@ -528,6 +528,20 @@ pub struct Ctx {
 }
 
 impl Ctx {
+    /// For work outside the tools: its log is not shown.
+    fn detached(kind: Kind) -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                kind,
+                stop: AtomicBool::new(false),
+                finished: AtomicBool::new(false),
+                peers: Mutex::default(),
+                log: Arc::default(),
+            }),
+            inbox: Mutex::new(mpsc::channel().1),
+        }
+    }
+
     fn running(&self) -> bool {
         !self.shared.stop.load(Ordering::Relaxed)
     }
@@ -606,7 +620,7 @@ impl Ctx {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     pub fn free_port() -> u16 {

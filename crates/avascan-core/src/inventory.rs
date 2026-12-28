@@ -7,6 +7,7 @@ use crate::limits::{Capped, CappedSet};
 use crate::names::NameSource;
 use crate::protocols::{live, ptp::Version, vendor};
 use crate::records::*;
+use crate::saved_streams::SavedStreams;
 use crate::util::hex_colon;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -40,6 +41,9 @@ pub struct State {
     pub live_streams: BTreeMap<live::Ends, LiveStream>,
     /// The separate UDP flows that carry the media of some live streams.
     pub live_media: BTreeMap<live::Ends, live::Ends>,
+    /// Protocol, server and client of the checks of saved streams, whose own
+    /// traffic is not worth listing.
+    pub own_checks: BTreeSet<(&'static str, Ipv4Addr, Ipv4Addr)>,
     pub ptp: BTreeMap<(Version, u8, String), PtpClock>,
     pub artnet: BTreeMap<(Ipv4Addr, u8), ArtNetNode>,
     pub sacn: BTreeMap<String, SacnSource>,
@@ -323,6 +327,40 @@ impl State {
         self.replace(State::default())
     }
 
+    /// The streams of some protocols: those saved, the servers found, and
+    /// the streams in captured traffic.
+    fn stream_table(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        saved: &[SavedStream],
+        has: impl Fn(&str) -> bool,
+    ) -> Table {
+        let now = Instant::now();
+        let listed = saved.iter().filter(|s| has(s.protocol));
+        let listed = listed.map(|s| ((s.protocol, &s.address), s));
+        let servers: Vec<_> = self
+            .services
+            .values()
+            .flat_map(|service| {
+                let protocols = service.streams.iter().filter(|protocol| has(protocol));
+                protocols.map(move |protocol| StreamServer { protocol, service })
+            })
+            .collect();
+        let servers = servers
+            .iter()
+            .map(|s| ((s.protocol, s.service.ip, s.service.port), s));
+        let traffic = self
+            .live_streams
+            .iter()
+            .filter(|(_, stream)| has(stream.protocol));
+
+        let mut table = Table::new(id, title, listed, now);
+        table.rows.extend(Table::new(id, title, servers, now).rows);
+        table.rows.extend(Table::new(id, title, traffic, now).rows);
+        table
+    }
+
     /// Swaps in other results. The state of the packet capture stays.
     pub fn replace(&mut self, results: State) -> State {
         let mut old = std::mem::replace(self, results);
@@ -339,6 +377,8 @@ pub struct Inventory {
     state: Mutex<State>,
     /// Records the packets of one device; has its own lock, so decoding never holds up discovery.
     pub analyzer: Analyzer,
+    /// Kept apart from the results, which can be cleared.
+    pub saved_streams: SavedStreams,
 }
 
 impl Inventory {
@@ -355,17 +395,16 @@ impl Inventory {
 
     /// Renders every table for the user interface.
     pub fn tables(&self) -> Vec<Table> {
+        let saved = self.saved_streams.list();
         let s = self.lock();
         let now = Instant::now();
         let vendor_tables = vendor::ALL.iter().map(|p| {
             let devices = s.vendors.iter().filter(|(_, d)| d.protocol == p.name);
             Table::new(p.id, p.name, devices, now)
         });
-        let stream_tables = live::PROTOCOLS.iter().map(|&(id, title, protocol)| {
-            let streams = s.live_streams.iter();
-            let streams = streams.filter(move |(_, stream)| stream.protocol == protocol);
-            Table::new(id, title, streams, now)
-        });
+        let stream_tables = live::PROTOCOLS
+            .iter()
+            .map(|&(id, title, protocol)| s.stream_table(id, title, &saved, |of| of == protocol));
         let video = |protocol| s.video.iter().filter(move |(_, v)| v.protocol == protocol);
         let projectors: Vec<_> = s.projectors.iter().collect();
         let connections = s.connections.iter();
@@ -378,7 +417,7 @@ impl Inventory {
             Table::new("dante", "Dante", s.dante.iter(), now),
             Table::new("nmos", "NMOS", s.nmos.iter(), now),
             Table::new("streams", "AES67 / SAP", s.streams.iter(), now),
-            Table::new("live-streams", "Live Streams", s.live_streams.iter(), now),
+            s.stream_table("live-streams", "Live Streams", &saved, |_| true),
             Table::new("ptp", "PTP Clocks", s.ptp.iter(), now),
             Table::new("artnet", "Art-Net", s.artnet.iter(), now),
             Table::new("sacn", "sACN", s.sacn.iter(), now),
@@ -671,6 +710,7 @@ mod tests {
                 port: 80,
                 name: "HTTP",
                 detail: String::new(),
+                streams: Vec::new(),
                 last_seen: Instant::now(),
             },
         );

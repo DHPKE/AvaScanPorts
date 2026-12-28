@@ -8,7 +8,9 @@ What it does is the same as the desktop AvaScan: it finds audio, video,
 lighting, show control and timing devices (Dante, AES67/ST 2110, NMOS, PTP,
 Art-Net, sACN, PJLink, PosiStageNet, OSCQuery, Ableton Link, LLDP, SNMP, VLANs,
 multicast, ...) and live streams (RTSP, RTMP, HLS, SRT, WebRTC, MPEG-TS), each
-with a stream check and a test image to send. It also has test servers and
+with a stream check and a test image to send. Scans list the streaming servers
+they find and check the streams you save, which are kept in
+`/var/lib/avascan/streams.json`. It also has test servers and
 clients (TCP, UDP, WebSocket, MQTT, HTTP, PJLink, iPerf3, TFTP, NTP, OSC,
 Syslog, SNMP traps, Modbus, OPC UA), a DHCP server and a packet analyzer.
 

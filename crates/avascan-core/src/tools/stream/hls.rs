@@ -2,6 +2,7 @@
 
 use super::{failed, http_agent, Address, Monitor};
 use crate::protocols::hls::{self, Media, Playlist, Segment};
+use crate::protocols::mpegts;
 use crate::util::{bitrate, join};
 use std::io;
 use std::time::{Duration, Instant};
@@ -33,6 +34,10 @@ pub fn check(address: &Address, monitor: &mut Monitor) -> io::Result<()> {
             monitor.info(format!("Offers {}", join(details.into_iter().flatten())));
         }
         let best = variants.iter().max_by_key(|variant| variant.bandwidth);
+        if let Some(best) = best {
+            let details = [&best.resolution, &best.codecs].into_iter().flatten();
+            monitor.tracks.replace(join(details));
+        }
         url = best
             .and_then(|variant| url.join(&variant.uri).ok())
             .ok_or_else(|| failed("The playlist offers nothing to play"))?;
@@ -63,7 +68,9 @@ pub fn check(address: &Address, monitor: &mut Monitor) -> io::Result<()> {
             if !monitor.running() {
                 return Ok(());
             }
-            client.check_segment(&url, number, segment, monitor)?;
+            if !segment.gap {
+                client.check_segment(&url, number, segment, monitor)?;
+            }
             last_new = Instant::now();
         }
         next = Some(start.max(media.first + media.segments.len() as u64));
@@ -152,14 +159,14 @@ impl Client {
             .join(&segment.uri)
             .map_err(|e| failed(e.to_string()))?;
         let started = Instant::now();
-        let size = self.get(&url, MAX_SEGMENT)?.len();
+        let content = self.get(&url, MAX_SEGMENT)?;
         let took = started.elapsed();
         let seconds = segment.duration.as_secs_f64();
-        let rate = if seconds > 0.0 {
-            bitrate(size as f64 * 8.0 / seconds)
-        } else {
-            "unknown rate".to_string()
-        };
+        if let Some(tracks) = mpegts::tracks(&content) {
+            monitor.tracks(&tracks);
+        }
+        monitor.rate = (seconds > 0.0).then(|| content.len() as f64 * 8.0 / seconds);
+        let rate = monitor.rate.map_or("unknown rate".to_string(), bitrate);
         monitor.played = true;
         monitor.progress(format!(
             "Segment {number}: {seconds:.1} s at {rate}, downloaded in {} ms",

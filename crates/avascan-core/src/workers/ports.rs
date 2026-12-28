@@ -4,15 +4,15 @@
 use super::Ctx;
 use crate::limits::{self, Capped};
 use crate::names::NameSource;
-use crate::protocols::ntp;
+use crate::protocols::{live, ntp, rtmp, srt};
 use crate::records::Service;
 use crate::util::unescape;
 use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
 
-/// Ports probed on every host, TCP except for NTP, with the service conventionally found there.
+/// Ports probed on every host, TCP except for NTP and SRT, with the service conventionally found there.
 pub const PORTS: &[(u16, &str)] = &[
     (21, "FTP"),
     (22, "SSH"),
@@ -24,7 +24,7 @@ pub const PORTS: &[(u16, &str)] = &[
     (1319, "AMX ICSP"),
     (1710, "Q-SYS QRC"),
     (1883, "MQTT"),
-    (crate::protocols::rtmp::PORT, "RTMP"),
+    (rtmp::PORT, "RTMP"),
     (2202, "Shure Control"),
     (3040, "WATCHOUT"),
     (3389, "RDP"),
@@ -37,13 +37,21 @@ pub const PORTS: &[(u16, &str)] = &[
     (8080, "HTTP"),
     (8443, "HTTPS"),
     (8554, "RTSP"),
+    (MEDIAMTX_HLS, "HTTP"),
+    (MEDIAMTX_WEBRTC, "HTTP"),
+    (8890, "SRT"),
     (9090, "HTTP"),
+    (10080, "SRT"),
     (10055, "Bose ControlSpace"),
     (41794, "Crestron CIP"),
     (49280, "Yamaha RCP"),
     (51325, "A&H dLive"),
     (53000, "QLab"),
 ];
+
+/// Where the MediaMTX server offers streams to players and browsers.
+const MEDIAMTX_HLS: u16 = 8888;
+const MEDIAMTX_WEBRTC: u16 = 8889;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(400);
 const READ_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -104,6 +112,8 @@ struct Answer {
     detail: String,
     /// The title of its web page, when that names the device.
     page_name: Option<String>,
+    /// The streaming protocols it speaks.
+    streams: Vec<&'static str>,
 }
 
 /// The service conventionally found on a probed port.
@@ -121,7 +131,48 @@ fn probe_ntp(ip: Ipv4Addr) -> Option<Answer> {
     };
     Some(Answer {
         detail,
-        page_name: None,
+        ..Default::default()
+    })
+}
+
+/// Asks for a connection like an SRT caller, without completing it.
+fn probe_srt(ip: Ipv4Addr, port: u16) -> Option<Answer> {
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect((ip, port)).ok()?;
+    socket.set_read_timeout(Some(CONNECT_TIMEOUT)).ok()?;
+    let caller = srt::Caller {
+        socket: rand::random::<u32>() >> 2 | 1,
+        sequence: 0,
+        latency: 0,
+        stream_id: String::new(),
+    };
+    let mut buf = [0; 2048];
+    // Twice, as a datagram can get lost.
+    (0..2).find_map(|_| {
+        socket.send(&caller.induction()).ok()?;
+        let len = socket.recv(&mut buf).ok()?;
+        let answer = srt::parse(&buf[..len]);
+        matches!(answer, Some(srt::Packet::Handshake(h)) if h.answer).then(|| Answer {
+            streams: vec![live::SRT],
+            ..Default::default()
+        })
+    })
+}
+
+/// Shakes hands like an RTMP client, which a server answers in kind.
+fn rtmp_answer(stream: &mut TcpStream) -> io::Result<Answer> {
+    let mut hello = vec![3];
+    hello.resize(1 + rtmp::HANDSHAKE, 0);
+    stream.write_all(&hello)?;
+    let mut answer = vec![0; 1 + rtmp::HANDSHAKE];
+    stream.read_exact(&mut answer)?;
+    Ok(Answer {
+        streams: if answer[0] == 3 {
+            vec![live::RTMP]
+        } else {
+            Vec::new()
+        },
+        ..Default::default()
     })
 }
 
@@ -129,6 +180,9 @@ fn probe_ntp(ip: Ipv4Addr) -> Option<Answer> {
 fn probe(ip: Ipv4Addr, port: u16, name: &str) -> Option<Answer> {
     if port == ntp::PORT {
         return probe_ntp(ip);
+    }
+    if name == live::SRT {
+        return probe_srt(ip, port);
     }
     let mut stream =
         TcpStream::connect_timeout(&SocketAddr::from((ip, port)), CONNECT_TIMEOUT).ok()?;
@@ -140,7 +194,7 @@ fn probe(ip: Ipv4Addr, port: u16, name: &str) -> Option<Answer> {
             stream
                 .write_all(request.as_bytes())
                 .ok()
-                .map(|_| http_answer(&read_some(&mut stream)))
+                .map(|_| http_answer(port, &read_some(&mut stream)))
         }
         "RTSP" => {
             let request = "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nUser-Agent: AvaScan\r\n\r\n";
@@ -149,9 +203,10 @@ fn probe(ip: Ipv4Addr, port: u16, name: &str) -> Option<Answer> {
                 .ok()
                 .map(|_| rtsp_answer(&read_some(&mut stream)))
         }
+        live::RTMP => rtmp_answer(&mut stream).ok(),
         "SSH" | "FTP" | "Telnet" => Some(Answer {
             detail: first_line(&read_some(&mut stream)),
-            page_name: None,
+            ..Default::default()
         }),
         _ => None,
     };
@@ -179,6 +234,7 @@ fn record(ctx: &Ctx, ip: Ipv4Addr, port: u16, name: &'static str, answer: Answer
         port,
         name,
         detail: answer.detail,
+        streams: answer.streams,
         last_seen: Instant::now(),
     };
     if !state.services.contains_key(&(ip, port)) {
@@ -258,14 +314,20 @@ fn rtsp_answer(response: &str) -> Answer {
     Answer {
         detail: limits::text(header(response, "Server").unwrap_or_default()),
         page_name: None,
+        streams: if response.starts_with("RTSP/") {
+            vec![live::RTSP]
+        } else {
+            Vec::new()
+        },
     }
 }
 
 /// Summarises an HTTP response as "page title — server — status".
-fn http_answer(response: &str) -> Answer {
+fn http_answer(port: u16, response: &str) -> Answer {
     let (head, body) = response.split_once("\r\n\r\n").unwrap_or((response, ""));
     let server = header(head, "Server");
     let title = html_title(body);
+    let streams = web_streams(port, server.as_deref(), body);
     let status = head
         .lines()
         .next()
@@ -288,7 +350,22 @@ fn http_answer(response: &str) -> Answer {
     Answer {
         detail: limits::text(summary),
         page_name,
+        streams,
     }
+}
+
+/// The streaming protocols a web server gives away: by a page that plays
+/// them, or by being MediaMTX. Others only show with the address of a stream.
+fn web_streams(port: u16, server: Option<&str>, body: &str) -> Vec<&'static str> {
+    let is_mediamtx = server == Some("mediamtx");
+    [
+        (live::HLS, ".m3u8", MEDIAMTX_HLS),
+        (live::WEBRTC, "whep", MEDIAMTX_WEBRTC),
+    ]
+    .into_iter()
+    .filter(|(_, sign, usual)| body.contains(sign) || is_mediamtx && port == *usual)
+    .map(|(protocol, ..)| protocol)
+    .collect()
 }
 
 /// Whether a page title could belong to any device.
@@ -346,10 +423,11 @@ mod tests {
     fn summarises_http_response() {
         let response = "HTTP/1.1 200 OK\r\nServer: lighttpd/1.4\r\n\r\n<html><head><TITLE>\n  Stagebox A \n</TITLE>";
         assert_eq!(
-            http_answer(response),
+            http_answer(80, response),
             Answer {
                 detail: "Stagebox A — lighttpd/1.4 — HTTP 200".into(),
                 page_name: Some("Stagebox A".into()),
+                ..Default::default()
             }
         );
     }
@@ -357,9 +435,10 @@ mod tests {
     #[test]
     fn takes_names_only_from_pages_that_give_one() {
         let name = |status, title| {
-            http_answer(&format!(
-                "HTTP/1.1 {status} X\r\n\r\n<title>{title}</title>"
-            ))
+            http_answer(
+                80,
+                &format!("HTTP/1.1 {status} X\r\n\r\n<title>{title}</title>"),
+            )
             .page_name
         };
         assert_eq!(name(200, "Q&amp;A Mixer").as_deref(), Some("Q&A Mixer"));
@@ -390,6 +469,33 @@ mod tests {
     }
 
     #[test]
+    fn finds_web_servers_with_streams() {
+        let page = "<video src=\"live/index.m3u8\"></video>";
+        assert_eq!(web_streams(8080, None, page), [live::HLS]);
+        let mediamtx = |port| web_streams(port, Some("mediamtx"), "404 page not found");
+        assert_eq!(mediamtx(8889), [live::WEBRTC]);
+        assert!(mediamtx(8080).is_empty());
+        assert!(web_streams(8888, Some("nginx"), "Welcome").is_empty());
+    }
+
+    #[test]
+    fn recognises_streaming_servers_by_their_answer() {
+        use crate::tools::{Kind, ToolConfig, Tools};
+        let tools = Tools::default();
+        let host = Ipv4Addr::LOCALHOST;
+        for (kind, name) in [
+            (Kind::RtspServer, "RTSP"),
+            (Kind::RtmpServer, "RTMP"),
+            (Kind::SrtServer, "SRT"),
+        ] {
+            let port = crate::tools::tests::free_port();
+            assert!(probe(host, port, name).is_none());
+            tools.start(ToolConfig::new(kind, port)).unwrap();
+            assert_eq!(probe(host, port, name).unwrap().streams, [name]);
+        }
+    }
+
+    #[test]
     fn builds_links() {
         let service = |port, name| Service {
             ip: Ipv4Addr::new(10, 0, 0, 5),
@@ -397,6 +503,7 @@ mod tests {
             port,
             name,
             detail: String::new(),
+            streams: Vec::new(),
             last_seen: Instant::now(),
         };
         assert_eq!(
