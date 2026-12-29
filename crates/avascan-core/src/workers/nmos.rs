@@ -1,12 +1,22 @@
 //! AMWA NMOS IS-04 discovery: queries the Node and Query APIs of services
-//! found over mDNS.
+//! found over mDNS, and reads which ST 2110 and IPMX streams nodes send.
 
 use super::{probes, Ctx};
 use crate::limits::{self, Capped};
 use crate::names::NameSource;
 use crate::net::DeviceHttp;
+use crate::protocols::sap;
 use crate::records::NmosNode;
+use crate::{ingest, limits::MAX_MEMBERS};
 use serde_json::Value;
+use std::net::Ipv4Addr;
+use std::time::{Duration, Instant};
+use url::{Host, Url};
+
+/// How often nodes are asked what they send.
+const SENDERS_INTERVAL: Duration = Duration::from_secs(60);
+/// Longest one node may take to describe its senders.
+const SENDERS_DEADLINE: Duration = Duration::from_secs(20);
 
 /// Maps an mDNS service type onto the NMOS API role it represents.
 pub fn role(service_type: &str) -> Option<&'static str> {
@@ -89,6 +99,77 @@ fn probe(ctx: &Ctx, role: &'static str, base_url: &str, label: &str) {
         state.learn_name(ip, NameSource::Nmos, &node.label);
     }
     state.nmos.insert(key(role, base_url), node);
+}
+
+/// Keeps asking the known nodes for the streams they send.
+pub fn watch_senders(ctx: Ctx) {
+    while ctx.sleep(Duration::from_secs(5)) {
+        let nodes: Vec<_> = {
+            let state = ctx.inventory.lock();
+            let nodes = state.nmos.values().filter(|node| node.role == "Node");
+            nodes
+                .filter_map(|node| Some((node.ip()?, format!("http://{}", node.address))))
+                .filter(|(ip, _)| ctx.iface.is_neighbor(*ip))
+                .collect()
+        };
+        for (ip, base_url) in &nodes {
+            if !ctx.running() {
+                return;
+            }
+            read_senders(&ctx, *ip, base_url);
+        }
+        // Until the first node is found, look again soon.
+        if !nodes.is_empty() && !ctx.sleep(SENDERS_INTERVAL) {
+            return;
+        }
+    }
+}
+
+/// Records the ST 2110 and IPMX streams a node describes.
+fn read_senders(ctx: &Ctx, ip: Ipv4Addr, base_url: &str) {
+    let http = DeviceHttp::new();
+    let get = |path: &str| -> Option<Value> {
+        serde_json::from_str(&http.get(&format!("{base_url}{path}"))?).ok()
+    };
+    let Some(version) = get("/x-nmos/node/").and_then(|v| latest_version(&v)) else {
+        return;
+    };
+    let senders = get(&format!("/x-nmos/node/{version}/senders"));
+    let started = Instant::now();
+    for sender in senders
+        .iter()
+        .filter_map(Value::as_array)
+        .flatten()
+        .take(MAX_MEMBERS)
+    {
+        if !ctx.running() || started.elapsed() > SENDERS_DEADLINE {
+            return;
+        }
+        let Some(url) = sender["manifest_href"]
+            .as_str()
+            .filter(|url| is_near(ctx, url))
+        else {
+            continue;
+        };
+        let Some(sdp) = http.get(url).map(|text| sap::parse_sdp(&text)) else {
+            continue; // Senders that are switched off may have no description.
+        };
+        let mut state = ctx.inventory.lock();
+        if let Some(stream) = ingest::described_stream(&mut state, &sdp, "NMOS", ip) {
+            stream.active = sender["subscription"]["active"].as_bool();
+            if let Some(label) = sender["label"].as_str().filter(|label| !label.is_empty()) {
+                stream.name = limits::text(label);
+            }
+        }
+    }
+}
+
+/// Whether a link given by a device leads to this network: nothing else is asked.
+fn is_near(ctx: &Ctx, url: &str) -> bool {
+    Url::parse(url).is_ok_and(|url| {
+        let near = |host| matches!(host, Host::Ipv4(ip) if ctx.iface.is_neighbor(ip));
+        url.scheme() == "http" && url.host().is_some_and(near)
+    })
 }
 
 /// Nodes known to a registry are listed even if their own mDNS is filtered.

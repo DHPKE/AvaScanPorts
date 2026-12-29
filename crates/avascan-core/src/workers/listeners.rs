@@ -1,9 +1,10 @@
 //! UDP listeners for the protocols that announce themselves or are asked by
-//! broadcast: PTP, SAP, Art-Net, sACN, Q-SYS, PosiStageNet, Ableton Link and CLX.
+//! broadcast: PTP, SAP, Art-Net, sACN, Q-SYS, PosiStageNet, Ableton Link, CLX
+//! and SDVoE.
 
 use super::Ctx;
 use crate::ingest;
-use crate::protocols::{ableton_link, artnet, clx, psn, ptp, qsys, sacn, sap};
+use crate::protocols::{ableton_link, artnet, clx, psn, ptp, qsys, sacn, sap, sdvoe};
 use crate::sockets::{self, Transport};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -53,6 +54,7 @@ pub fn start(ctx: &Ctx) -> Vec<Option<JoinHandle<()>>> {
         passive("SAP", sap::PORT, &sap::GROUPS),
         passive("sACN", sacn::PORT, &[sacn_discovery]),
         passive("Q-SYS Discovery", qsys::PORT, &[qsys::GROUP]),
+        passive("SDVoE", sdvoe::PORT, &[sdvoe::GROUP]),
         passive("PosiStageNet", psn::PORT, &[psn::GROUP]),
         passive("Ableton Link", ableton_link::PORT, &[ableton_link::GROUP]),
         Listener {

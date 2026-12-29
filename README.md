@@ -5,7 +5,7 @@ ARM, Debian 13). It is the AvaScan scanning engine and interface with a small
 web server in place of the desktop window: you use it in a browser.
 
 What it does is the same as the desktop AvaScan: it finds audio, video,
-lighting, show control and timing devices (Dante, AES67/ST 2110, NMOS, PTP,
+lighting, show control and timing devices (Dante, AES67, ST 2110, IPMX, SDVoE, NMOS, PTP,
 Art-Net, sACN, PJLink, PosiStageNet, OSCQuery, Ableton Link, LLDP, SNMP, VLANs,
 multicast, ...) and live streams (RTSP, RTMP, HLS, SRT, WebRTC, MPEG-TS), each
 with a stream check and a test image to send. Scans list the streaming servers

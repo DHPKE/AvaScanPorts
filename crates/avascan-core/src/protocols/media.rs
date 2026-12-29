@@ -1,7 +1,7 @@
 //! Works out what a media stream carries, from its SDP description when one
 //! was announced, otherwise from the packets themselves.
 
-use super::mpegts::Datagram;
+use super::{mpegts::Datagram, sap::Sdp};
 
 /// What the first bytes of a UDP payload reveal.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -23,6 +23,40 @@ pub fn inspect(payload: &[u8]) -> PayloadHint {
     }
 }
 
+/// The broadcast and AV standards for uncompressed or lightly compressed
+/// media that have a page of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Standard {
+    St2110,
+    Ipmx,
+}
+
+impl Standard {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::St2110 => "ST 2110",
+            Self::Ipmx => "IPMX",
+        }
+    }
+}
+
+/// The standard a described stream follows. `None` is anything else, such as
+/// AES67 audio, which ST 2110-30 only differs from by naming its channel order.
+pub fn standard(sdp: &Sdp) -> Option<Standard> {
+    if sdp.parameters.contains_key("IPMX") {
+        return Some(Standard::Ipmx);
+    }
+    let names_it = |parameter, prefix| {
+        sdp.parameter(parameter)
+            .is_some_and(|value| value.starts_with(prefix))
+    };
+    let encoding = sdp.encoding.to_ascii_lowercase();
+    let is_st2110 = matches!(encoding.as_str(), "raw" | "jxsv" | "smpte291" | "am824")
+        || names_it("SSN", "ST2110")
+        || names_it("channel-order", "SMPTE2110");
+    is_st2110.then_some(Standard::St2110)
+}
+
 /// Names the essence of an SDP-described stream from its RTP encoding name.
 pub fn essence_from_sdp(encoding: &str) -> &'static str {
     match encoding.to_ascii_lowercase().as_str() {
@@ -38,6 +72,14 @@ pub fn essence_from_sdp(encoding: &str) -> &'static str {
     }
 }
 
+/// What a stream without SDP is called when it looks like uncompressed video.
+pub const LIKELY_VIDEO: &str = "Video, likely ST 2110-20";
+
+/// Whether a stream is as heavy as uncompressed video.
+pub fn looks_like_video(packets_per_sec: f64, avg_payload: f64) -> bool {
+    packets_per_sec > 5_000.0 && avg_payload > 1_000.0
+}
+
 /// Guesses the content of a stream without SDP, from its protocol, payload
 /// signature and traffic shape.
 pub fn guess(protocol: &str, hint: PayloadHint, packets_per_sec: f64, avg_payload: f64) -> String {
@@ -46,9 +88,7 @@ pub fn guess(protocol: &str, hint: PayloadHint, packets_per_sec: f64, avg_payloa
         (true, None) => "MPEG-TS over UDP",
         _ if protocol == "Dante Audio" => "Dante audio flow",
         (false, Some(10 | 11)) => "RTP audio (L16)",
-        (false, Some(96..=127)) if packets_per_sec > 5_000.0 && avg_payload > 1_000.0 => {
-            "Video, likely ST 2110-20"
-        }
+        (false, Some(96..=127)) if looks_like_video(packets_per_sec, avg_payload) => LIKELY_VIDEO,
         (false, Some(96..=127)) if avg_payload < 1_000.0 => "Audio, likely AES67 / ST 2110-30",
         (false, Some(_)) => "RTP media",
         _ if matches!(protocol, "UDP" | "RTP (AES67/ST 2110)") => "UDP data",
@@ -60,7 +100,7 @@ pub fn guess(protocol: &str, hint: PayloadHint, packets_per_sec: f64, avg_payloa
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocols::mpegts;
+    use crate::protocols::{mpegts, sap};
 
     fn rtp(payload_type: u8, len: usize) -> Vec<u8> {
         let mut p = vec![0u8; len];
@@ -96,6 +136,22 @@ mod tests {
             guess("PTP", PayloadHint::default(), 10.0, 44.0),
             "PTP control"
         );
+    }
+
+    #[test]
+    fn tells_standards_apart() {
+        let described = |media: &str| {
+            let port = "m=audio 5004 RTP/AVP 97\r\n";
+            standard(&sap::parse_sdp(&format!("{port}{media}")))
+        };
+        let audio = "a=rtpmap:97 L24/48000/2\r\n";
+        assert_eq!(described(audio), None);
+        let ordered = format!("{audio}a=fmtp:97 channel-order=SMPTE2110.(ST)\r\n");
+        assert_eq!(described(&ordered), Some(Standard::St2110));
+        let ipmx = format!("{audio}a=fmtp:97 channel-order=SMPTE2110.(ST); IPMX\r\n");
+        assert_eq!(described(&ipmx), Some(Standard::Ipmx));
+        let data = "a=rtpmap:97 smpte291/90000\r\n";
+        assert_eq!(described(data), Some(Standard::St2110));
     }
 
     #[test]
