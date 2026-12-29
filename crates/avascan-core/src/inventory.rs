@@ -3,8 +3,10 @@
 
 use crate::analyzer::Analyzer;
 use crate::diagnostics::{self, Watch};
+use crate::ingest;
 use crate::limits::{Capped, CappedSet};
 use crate::names::NameSource;
+use crate::protocols::media::{self, Standard};
 use crate::protocols::{live, ptp::Version, vendor};
 use crate::records::*;
 use crate::saved_streams::SavedStreams;
@@ -12,7 +14,7 @@ use crate::util::hex_colon;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Debug;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -22,6 +24,8 @@ const MAX_EVENTS: usize = 500;
 const MOVE_QUIET: Duration = Duration::from_secs(10);
 /// How long a live stream may be silent before it counts as over.
 const STREAM_GONE: Duration = Duration::from_secs(60);
+/// The same for ST 2110 and IPMX streams, whose announcements can be minutes apart.
+const MEDIA_STREAM_GONE: Duration = Duration::from_secs(900);
 
 /// Everything discovered so far, keyed for de-duplication.
 #[derive(Default)]
@@ -38,6 +42,9 @@ pub struct State {
     pub dante: BTreeMap<String, DanteDevice>,
     pub nmos: BTreeMap<String, NmosNode>,
     pub streams: BTreeMap<(Ipv4Addr, u16), Stream>,
+    /// ST 2110 and IPMX streams, by where they go.
+    pub media_streams: BTreeMap<(Ipv4Addr, u16), MediaStream>,
+    pub sdvoe: BTreeMap<String, SdvoeDevice>,
     pub live_streams: BTreeMap<live::Ends, LiveStream>,
     /// The separate UDP flows that carry the media of some live streams.
     pub live_media: BTreeMap<live::Ends, live::Ends>,
@@ -174,6 +181,7 @@ impl State {
         self.snmp.remove(&old);
         self.artnet.retain(|(ip, _), _| *ip != old);
         self.streams.retain(|(origin, _), _| *origin != old);
+        self.media_streams.retain(|_, s| s.source != Some(old));
         self.live_streams
             .retain(|(server, client), _| *server.ip() != old && *client.ip() != old);
         self.trackers.retain(|(server, _), _| *server != old);
@@ -194,6 +202,7 @@ impl State {
         self.sacn.values_mut().for_each(|d| follow(&mut d.ip));
         self.ptp.values_mut().for_each(|d| follow(&mut d.ip));
         self.vendors.values_mut().for_each(|d| follow(&mut d.ip));
+        self.sdvoe.values_mut().for_each(|d| follow(&mut d.ip));
     }
 
     /// Appends a line to the activity log.
@@ -239,8 +248,10 @@ impl State {
         }
         self.name_hosts_by_mac();
         self.name_services();
+        self.name_sdvoe_devices();
         self.rank_ptp_masters();
         self.describe_multicast();
+        self.follow_media_streams();
         diagnostics::update(self);
     }
 
@@ -273,26 +284,89 @@ impl State {
         }
     }
 
+    /// Names the SDVoE devices no control server has named yet.
+    fn name_sdvoe_devices(&mut self) {
+        for device in self.sdvoe.values_mut().filter(|d| d.name.is_empty()) {
+            let host = device.ip.and_then(|ip| self.hosts.get(&ip));
+            device.name = host.and_then(|h| h.names.best()).unwrap_or_default().into();
+        }
+    }
+
+    /// Measures the ST 2110 and IPMX streams in captured traffic, adds those
+    /// only their traffic gives away and drops those not heard of any more.
+    fn follow_media_streams(&mut self) {
+        for ((destination, _), stream) in &mut self.media_streams {
+            let group = self.multicast.get(destination);
+            stream.bits_per_sec = group.map_or(0.0, |group| group.meter.bits_per_sec);
+            let Some(group) = group.filter(|_| stream.bits_per_sec > 0.0) else {
+                continue;
+            };
+            stream.last_seen = Instant::now();
+            if stream.format.is_empty() {
+                stream.content.clone_from(&group.content);
+            }
+        }
+        self.media_streams
+            .retain(|_, stream| stream.last_seen.elapsed() < MEDIA_STREAM_GONE);
+
+        let video: Vec<_> = self
+            .multicast
+            .values()
+            .filter(|group| group.content == media::LIKELY_VIDEO)
+            .filter_map(|group| {
+                let destination = SocketAddrV4::new(group.group?, group.port?);
+                Some((destination, group.sources.first().copied()))
+            })
+            .collect();
+        for (destination, source) in video {
+            if self
+                .media_streams
+                .contains_key(&(*destination.ip(), destination.port()))
+            {
+                continue;
+            }
+            let stream = ingest::media_stream(self, Standard::St2110, destination, "Traffic");
+            if let Some(stream) = stream {
+                stream.content = media::LIKELY_VIDEO.to_string();
+                stream.source = source;
+            }
+        }
+    }
+
     /// Names what each multicast group carries, preferring announced SDP.
     fn describe_multicast(&mut self) {
-        use crate::protocols::media;
+        let sdvoe: BTreeSet<_> = self.sdvoe.values().filter_map(|d| d.ip).collect();
         for group in self.multicast.values_mut() {
             let same_group = || self.streams.values().filter(|s| s.group == group.group);
             let announced = same_group()
                 .find(|s| s.port == group.port)
                 .or_else(|| same_group().next());
-            if let Some(port) = announced.and_then(|s| s.port) {
-                group.port = Some(port); // The announced media port beats whichever port was seen first.
-            }
-            group.content = match announced {
-                Some(s) => format!(
+            let described = self
+                .media_streams
+                .values()
+                .find(|s| group.group == Some(*s.destination.ip()) || group.group == s.redundant);
+            let media_port = described
+                .filter(|s| group.group == Some(*s.destination.ip()))
+                .map(|s| s.destination.port());
+            // The known media port beats whichever port was seen first.
+            group.port = announced.and_then(|s| s.port).or(media_port).or(group.port);
+            let is_video =
+                media::looks_like_video(group.meter.packets_per_sec, group.avg_payload());
+            group.content = match (announced, described) {
+                (Some(s), _) => format!(
                     "{} · {} ({})",
                     media::essence_from_sdp(&s.encoding),
                     s.format,
                     s.name
                 ),
-                None if group.meter.packets == 0 => "IGMP membership only".to_string(),
-                None => media::guess(
+                (None, Some(s)) if !s.format.is_empty() => {
+                    format!("{} · {} ({})", s.content, s.format, s.name)
+                }
+                _ if is_video && group.sources.iter().any(|ip| sdvoe.contains(ip)) => {
+                    "SDVoE video".to_string()
+                }
+                _ if group.meter.packets == 0 => "IGMP membership only".to_string(),
+                _ => media::guess(
                     group.protocol,
                     group.hint,
                     group.meter.packets_per_sec,
@@ -406,6 +480,10 @@ impl Inventory {
             .iter()
             .map(|&(id, title, protocol)| s.stream_table(id, title, &saved, |of| of == protocol));
         let video = |protocol| s.video.iter().filter(move |(_, v)| v.protocol == protocol);
+        let media = |standard| {
+            let streams = s.media_streams.iter();
+            streams.filter(move |(_, stream)| stream.standard == standard)
+        };
         let projectors: Vec<_> = s.projectors.iter().collect();
         let connections = s.connections.iter();
         let mut tables = vec![
@@ -417,6 +495,9 @@ impl Inventory {
             Table::new("dante", "Dante", s.dante.iter(), now),
             Table::new("nmos", "NMOS", s.nmos.iter(), now),
             Table::new("streams", "AES67 / SAP", s.streams.iter(), now),
+            Table::new("st2110", "ST 2110 Streams", media(Standard::St2110), now),
+            Table::new("ipmx", "IPMX Streams", media(Standard::Ipmx), now),
+            Table::new("sdvoe", "SDVoE Devices", s.sdvoe.iter(), now),
             s.stream_table("live-streams", "Live Streams", &saved, |_| true),
             Table::new("ptp", "PTP Clocks", s.ptp.iter(), now),
             Table::new("artnet", "Art-Net", s.artnet.iter(), now),

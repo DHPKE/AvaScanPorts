@@ -2,7 +2,7 @@
 //! and protocol classification for traffic statistics.
 
 use super::vendor::{self, VendorProtocol};
-use super::{ableton_link, clx, mpegts, osc, psn, rtmp, srt, stun};
+use super::{ableton_link, clx, mpegts, osc, psn, rtmp, sdvoe, srt, stun};
 use crate::pjlink;
 use crate::util::{be16, ipv4};
 use std::net::Ipv4Addr;
@@ -210,6 +210,7 @@ fn classify_ipv4(ip: &Ipv4) -> &'static str {
             Some(udp) => udp_service(udp.dst_port)
                 .or(udp_service(udp.src_port))
                 .or_else(|| ip.vendor_endpoint().map(|(vendor, _)| vendor.name))
+                .or_else(|| (udp.dst_port == sdvoe::PORT && ip.is_to_group()).then_some("SDVoE"))
                 .or_else(|| is_psn(ip, &udp).then_some("PosiStageNet"))
                 .or_else(|| streaming(udp.payload))
                 .or_else(|| osc::decode(udp.payload).map(|_| "OSC"))
@@ -251,6 +252,11 @@ pub fn udp_service(port: u16) -> Option<&'static str> {
 }
 
 impl Ipv4<'_> {
+    /// Whether the packet goes to several devices: by multicast or broadcast.
+    pub fn is_to_group(&self) -> bool {
+        self.dst.is_multicast() || self.dst.is_broadcast() || self.dst.octets()[3] == 255
+    }
+
     /// The vendor protocol this packet belongs to, and which endpoint is the device.
     ///
     /// For TCP only a handshake answer (SYN+ACK) from the well-known port counts,
@@ -268,9 +274,7 @@ impl Ipv4<'_> {
                     .map(|vendor| (vendor, self.src))
             }
             17 => {
-                let to_group = self.dst.is_multicast()
-                    || self.dst.is_broadcast()
-                    || self.dst.octets()[3] == 255;
+                let to_group = self.is_to_group();
                 let lookup = |port| vendor::udp(port).filter(|v| to_group || !v.broadcast_only);
                 match (lookup(src_port), lookup(dst_port)) {
                     (Some(v), _) => Some((v, self.src)),

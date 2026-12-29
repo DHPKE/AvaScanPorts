@@ -5,12 +5,17 @@ use crate::inventory::State;
 use crate::limits::{self, Capped, CappedSet};
 use crate::names::NameSource;
 use crate::protocols::frame::Ipv4;
+use crate::protocols::media::{self, Standard};
 use crate::protocols::{
-    ableton_link, artnet, avdecc, clx, dhcp, live, lldp, psn, ptp, qsys, sacn, sap, vendor,
+    ableton_link, artnet, avdecc, clx, dhcp, ipmx, live, lldp, psn, ptp, qsys, sacn, sap, sdvoe,
+    vendor,
 };
 use crate::records::*;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Instant;
+
+/// How streams announced over SAP are said to be found.
+const SAP: &str = "SAP";
 
 /// Dispatches a UDP payload to the parser for its port.
 pub fn udp(state: &mut State, src: Ipv4Addr, dst_port: u16, payload: &[u8]) {
@@ -22,6 +27,11 @@ pub fn udp(state: &mut State, src: Ipv4Addr, dst_port: u16, payload: &[u8]) {
         psn::PORT => psn_packet(state, src, payload),
         ableton_link::PORT => link_message(state, src, payload),
         clx::PORT => clx_packet(state, src, payload),
+        sdvoe::PORT => {
+            if sdvoe_device(state, Some(src), None, "Announcement").is_some() {
+                state.host(src, "SDVoE");
+            }
+        }
         qsys::PORT => {
             if let Some(a) = qsys::parse(payload) {
                 let ip = a.lan_a.unwrap_or(src);
@@ -101,17 +111,20 @@ pub fn sap_announcement(state: &mut State, payload: &[u8]) {
     let Some(a) = sap::parse(payload) else { return };
     let key = (a.origin, a.msg_id_hash);
     if a.deletion {
-        state.streams.remove(&key);
+        if let Some(stream) = state.streams.remove(&key) {
+            let ended = stream.group.zip(stream.port);
+            state.media_streams.retain(|destination, media| {
+                Some(*destination) != ended || media.found_via.iter().any(|via| *via != SAP)
+            });
+        }
         return;
     }
     if !state.streams.admits(&key) {
         return;
     }
     let sdp = a.sdp;
-    let format = match (sdp.sample_rate, sdp.channels) {
-        (Some(rate), Some(ch)) => format!("{} {} Hz × {ch}", sdp.encoding, rate),
-        _ => sdp.encoding.clone(),
-    };
+    let format = sdp.format();
+    described_stream(state, &sdp, SAP, a.origin);
     if !state.streams.contains_key(&key) {
         state.log(
             "Info",
@@ -132,7 +145,120 @@ pub fn sap_announcement(state: &mut State, payload: &[u8]) {
             last_seen: Instant::now(),
         },
     );
-    state.host(a.origin, "SAP");
+    state.host(a.origin, SAP);
+}
+
+/// Records an ST 2110 or IPMX stream from its description, found `via` a
+/// protocol. Other streams are left out.
+pub fn described_stream<'a>(
+    state: &'a mut State,
+    sdp: &sap::Sdp,
+    via: &'static str,
+    sender: Ipv4Addr,
+) -> Option<&'a mut MediaStream> {
+    let standard = media::standard(sdp)?;
+    let destination = SocketAddrV4::new(sdp.connection?, sdp.port?);
+    let stream = media_stream(state, standard, destination, via)?;
+    if !sdp.session_name.is_empty() {
+        stream.name = limits::text(sdp.session_name.as_str());
+    }
+    stream.content = media::essence_from_sdp(&sdp.encoding).to_string();
+    stream.format = limits::text(sdp.format());
+    stream.source = sdp.source.or(Some(sender));
+    stream.redundant = sdp.redundant;
+    stream.reference_clock = limits::text(sdp.ptp_reference.as_deref().unwrap_or_default());
+    stream.protection = sdp.protection;
+    Some(stream)
+}
+
+/// Records the IPMX stream that a sender report in captured traffic belongs
+/// to: it goes to the port after the media.
+pub fn ipmx_report(state: &mut State, src: Ipv4Addr, dst: SocketAddrV4, payload: &[u8]) {
+    let Some((clock, port)) = ipmx::reference_clock(payload).zip(dst.port().checked_sub(1)) else {
+        return;
+    };
+    let destination = SocketAddrV4::new(*dst.ip(), port);
+    if let Some(stream) = media_stream(state, Standard::Ipmx, destination, "Traffic") {
+        stream.source = Some(src);
+        stream.reference_clock = clock.trim_start_matches("ptp=").to_string();
+    }
+}
+
+/// The record of a stream to `destination`, just heard about, unless the
+/// table is full. A stream once known as IPMX stays that.
+pub fn media_stream<'a>(
+    state: &'a mut State,
+    standard: Standard,
+    destination: SocketAddrV4,
+    via: &'static str,
+) -> Option<&'a mut MediaStream> {
+    let key = (*destination.ip(), destination.port());
+    if destination.ip().is_unspecified() || !state.media_streams.admits(&key) {
+        return None;
+    }
+    if !state.media_streams.contains_key(&key) {
+        state.log(
+            "Info",
+            format!("{} stream to {destination}", standard.name()),
+        );
+    }
+    let stream = state
+        .media_streams
+        .entry(key)
+        .or_insert_with(|| MediaStream::new(standard, destination));
+    stream.standard = stream.standard.max(standard);
+    stream.found_via.insert(via);
+    stream.last_seen = Instant::now();
+    Some(stream)
+}
+
+/// The record of the SDVoE device with this IP or MAC address, just heard
+/// about, unless the table is full. The other address comes from the hosts.
+pub fn sdvoe_device<'a>(
+    state: &'a mut State,
+    ip: Option<Ipv4Addr>,
+    mac: Option<[u8; 6]>,
+    via: &'static str,
+) -> Option<&'a mut SdvoeDevice> {
+    let ip = ip.filter(|ip| !ip.is_unspecified());
+    let mac = mac.or_else(|| state.hosts.get(&ip?)?.mac);
+    let ip = ip.or_else(|| {
+        let mut hosts = state.hosts.values();
+        hosts.find(|h| mac.is_some() && h.mac == mac).map(|h| h.ip)
+    });
+    let known = state.sdvoe.iter().find(|(_, d)| {
+        let same_ip = ip.is_some() && d.ip == ip;
+        same_ip || mac.is_some() && d.mac == mac
+    });
+    let label = || match (mac, ip) {
+        (Some(mac), _) => Some(crate::util::hex_colon(&mac)),
+        (None, ip) => ip.map(|ip| ip.to_string()),
+    };
+    let key = known.map(|(key, _)| key.clone()).or_else(label)?;
+    if !state.sdvoe.admits(&key) {
+        return None;
+    }
+    if !state.sdvoe.contains_key(&key) {
+        let at = ip.map_or_else(|| key.clone(), |ip| ip.to_string());
+        state.log("Info", format!("SDVoE device at {at}"));
+    }
+    let device = state.sdvoe.entry(key).or_insert_with(|| SdvoeDevice {
+        ip,
+        mac,
+        name: String::new(),
+        role: sdvoe::Role::Unknown,
+        chipset: String::new(),
+        firmware: String::new(),
+        active: None,
+        streams: String::new(),
+        found_via: Default::default(),
+        last_seen: Instant::now(),
+    });
+    device.ip = ip.or(device.ip);
+    device.mac = mac.or(device.mac);
+    device.found_via.insert(via);
+    device.last_seen = Instant::now();
+    Some(device)
 }
 
 /// Records Art-Net nodes and DMX traffic.
@@ -698,6 +824,40 @@ mod tests {
         assert_eq!(stream.address, "udp://239.1.1.1:1234");
         assert_eq!(stream.details, "H264 video, AAC audio, Opus audio");
         assert_eq!(stream.meter.packets, 2);
+    }
+
+    const VIDEO: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(239, 20, 0, 1), 10000);
+
+    #[test]
+    fn lists_st2110_and_ipmx_streams() {
+        let mut state = State::default();
+        // Traffic that looks like video, then its sender report, then its description.
+        media_stream(&mut state, Standard::St2110, VIDEO, "Traffic");
+        let report = ipmx::tests::sender_report("localmac=00-20-FC-32-2F-40");
+        let rtcp = SocketAddrV4::new(*VIDEO.ip(), VIDEO.port() + 1);
+        ipmx_report(&mut state, SRC, rtcp, &report);
+        let sdp = sap::parse_sdp(sap::tests::IPMX_VIDEO);
+        described_stream(&mut state, &sdp, "NMOS", SRC);
+
+        assert_eq!(state.media_streams.len(), 1);
+        let stream = state.media_streams.values().next().unwrap();
+        assert_eq!(stream.standard, Standard::Ipmx);
+        assert_eq!(stream.reference_clock, "localmac=00-20-FC-32-2F-40");
+        assert_eq!(stream.format, "1920×1080p59.94 YCbCr-4:2:2 10 bit");
+        assert_eq!(Vec::from_iter(&stream.found_via), [&"NMOS", &"Traffic"]);
+    }
+
+    #[test]
+    fn joins_what_is_known_of_an_sdvoe_device() {
+        const MAC: [u8; 6] = [0, 0x1e, 0xc0, 1, 2, 3];
+        let mut state = State::default();
+        udp(&mut state, SRC, sdvoe::PORT, b"hello");
+        assert_eq!(state.sdvoe.len(), 1);
+        state.host_mac(SRC, MAC, "ARP");
+        sdvoe_device(&mut state, None, Some(MAC), "API");
+        assert_eq!(state.sdvoe.len(), 1);
+        let device = state.sdvoe.values().next().unwrap();
+        assert_eq!((device.ip, device.mac), (Some(SRC), Some(MAC)));
     }
 
     #[test]

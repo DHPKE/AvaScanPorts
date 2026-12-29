@@ -2,7 +2,7 @@
 
 use crate::names::Names;
 use crate::protocols::ptp::{GrandmasterInfo, Version};
-use crate::protocols::{clx, psn};
+use crate::protocols::{clx, media::Standard, psn, sdvoe};
 use crate::sockets::Transport;
 use crate::tools::{stream::Sample, Kind};
 use crate::util::{ago, bitrate, count, hex_colon, join, size, timeticks};
@@ -482,6 +482,142 @@ impl Row for Stream {
             self.format.clone(),
             self.ptime.clone(),
             self.ptp_reference.clone(),
+            ago(now - self.last_seen),
+        ]
+    }
+}
+
+/// A stream of ST 2110 or IPMX media.
+#[derive(Debug, Clone)]
+pub struct MediaStream {
+    pub standard: Standard,
+    pub name: String,
+    pub content: String,
+    pub format: String,
+    pub source: Option<Ipv4Addr>,
+    pub destination: SocketAddrV4,
+    /// Where the ST 2022-7 redundant copy goes.
+    pub redundant: Option<Ipv4Addr>,
+    pub reference_clock: String,
+    pub protection: Option<&'static str>,
+    /// Whether the sender is switched on, if it said so.
+    pub active: Option<bool>,
+    pub found_via: BTreeSet<&'static str>,
+    pub bits_per_sec: f64,
+    pub last_seen: Instant,
+}
+
+impl MediaStream {
+    pub fn new(standard: Standard, destination: SocketAddrV4) -> Self {
+        Self {
+            standard,
+            name: String::new(),
+            content: String::new(),
+            format: String::new(),
+            source: None,
+            destination,
+            redundant: None,
+            reference_clock: String::new(),
+            protection: None,
+            active: None,
+            found_via: BTreeSet::new(),
+            bits_per_sec: 0.0,
+            last_seen: Instant::now(),
+        }
+    }
+
+    fn status(&self) -> &'static str {
+        match self.active {
+            _ if self.bits_per_sec > 0.0 => "In traffic",
+            Some(true) => "Active",
+            Some(false) => "Idle",
+            None => "Announced",
+        }
+    }
+}
+
+impl Row for MediaStream {
+    const COLUMNS: &'static [&'static str] = &[
+        "Stream",
+        "Status",
+        "Content",
+        "Format",
+        "Source",
+        "Destination",
+        "Port",
+        "Reference Clock",
+        "Protection",
+        "Rate",
+        "Found Via",
+        "Last Seen",
+    ];
+    fn cells(&self, now: Instant) -> Vec<String> {
+        let destinations = [Some(*self.destination.ip()), self.redundant];
+        vec![
+            self.name.clone(),
+            self.status().to_string(),
+            self.content.clone(),
+            self.format.clone(),
+            opt(&self.source),
+            join(destinations.iter().flatten()),
+            self.destination.port().to_string(),
+            self.reference_clock.clone(),
+            opt(&self.protection),
+            match self.bits_per_sec {
+                rate if rate > 0.0 => bitrate(rate),
+                _ => String::new(),
+            },
+            join(&self.found_via),
+            ago(now - self.last_seen),
+        ]
+    }
+}
+
+/// An SDVoE encoder, decoder or control server.
+#[derive(Debug, Clone)]
+pub struct SdvoeDevice {
+    pub ip: Option<Ipv4Addr>,
+    pub mac: Option<[u8; 6]>,
+    pub name: String,
+    pub role: sdvoe::Role,
+    pub chipset: String,
+    pub firmware: String,
+    /// Whether its control server reaches it, if one said so.
+    pub active: Option<bool>,
+    pub streams: String,
+    pub found_via: BTreeSet<&'static str>,
+    pub last_seen: Instant,
+}
+
+impl Row for SdvoeDevice {
+    const COLUMNS: &'static [&'static str] = &[
+        "Device",
+        "Role",
+        "IP Address",
+        "MAC Address",
+        "Status",
+        "Sends",
+        "Chipset",
+        "Firmware",
+        "Found Via",
+        "Last Seen",
+    ];
+    fn cells(&self, now: Instant) -> Vec<String> {
+        let status = match self.active {
+            Some(true) => "Active",
+            Some(false) => "Inactive",
+            None => "",
+        };
+        vec![
+            self.name.clone(),
+            self.role.name().to_string(),
+            opt(&self.ip),
+            self.mac.map(|m| hex_colon(&m)).unwrap_or_default(),
+            status.to_string(),
+            self.streams.clone(),
+            self.chipset.clone(),
+            self.firmware.clone(),
+            join(&self.found_via),
             ago(now - self.last_seen),
         ]
     }

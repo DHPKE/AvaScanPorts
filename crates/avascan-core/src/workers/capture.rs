@@ -9,9 +9,9 @@ use crate::ingest;
 use crate::inventory::State;
 use crate::limits::{Capped, CappedSet};
 use crate::net::NetInterface;
-use crate::protocols::{frame, lldp, media, ptp, stp};
+use crate::protocols::{frame, lldp, media, ptp, sdvoe, stp};
 use crate::records::{MulticastGroup, ProtocolStat, Vlan};
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
 use std::time::{Duration, Instant};
 
 const ETHERTYPE_ARP: u16 = 0x0806;
@@ -161,6 +161,9 @@ pub fn dissect(state: &mut State, iface: &NetInterface, len: usize, data: &[u8])
         state.watch.igmp_querier = Some((ip.src, Instant::now()));
     }
     for (group_ip, joined) in ip.igmp_memberships() {
+        if let Some(role) = sdvoe::Role::of_member(group_ip).filter(|_| joined) {
+            sdvoe_member(state, ip.src, role);
+        }
         let Some(group) = multicast_group(state, group_ip, "IGMP") else {
             continue;
         };
@@ -174,9 +177,23 @@ pub fn dissect(state: &mut State, iface: &NetInterface, len: usize, data: &[u8])
         ingest::vendor_device(state, vendor.name, Some(device), device.to_string(), "", "");
     }
     if let Some(udp) = ip.udp() {
-        ingest::udp(state, ip.src, udp.dst_port, udp.payload);
+        // To a single device the SDVoE port can carry anything, such as BitTorrent.
+        if udp.dst_port != sdvoe::PORT || ip.is_to_group() {
+            ingest::udp(state, ip.src, udp.dst_port, udp.payload);
+        }
+        let destination = SocketAddrV4::new(ip.dst, udp.dst_port);
+        ingest::ipmx_report(state, ip.src, destination, udp.payload);
     }
     ingest::live_stream(state, &ip, frame.len);
+}
+
+/// Records a device that listens to the group of all SDVoE encoders or decoders.
+fn sdvoe_member(state: &mut State, ip: Ipv4Addr, role: sdvoe::Role) {
+    if let Some(device) = ingest::sdvoe_device(state, Some(ip), None, "IGMP") {
+        if device.role == sdvoe::Role::Unknown {
+            device.role = role;
+        }
+    }
 }
 
 /// Records a sender on the local link. Routed traffic is skipped because it
@@ -257,6 +274,15 @@ fn library_available() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tells_sdvoe_devices_by_their_groups() {
+        let mut state = State::default();
+        let ip = Ipv4Addr::new(10, 0, 0, 7);
+        sdvoe_member(&mut state, ip, sdvoe::Role::Decoder);
+        sdvoe_member(&mut state, ip, sdvoe::Role::Encoder);
+        assert_eq!(state.sdvoe["10.0.0.7"].role, sdvoe::Role::Decoder);
+    }
 
     #[test]
     fn records_vlan_multicast_and_host() {

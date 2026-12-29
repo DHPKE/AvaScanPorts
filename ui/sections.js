@@ -8,6 +8,9 @@ export const ICONS = {
   dante: icon("M4 12h2l2-6 4 12 3-9 2 3h3"),
   nmos: icon("M12 3 3 8l9 5 9-5-9-5zM3 13l9 5 9-5"),
   streams: icon("M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"),
+  st2110: icon("M4 5h16v11H4zM4 20h16M8 5v11M12 5v11M16 5v11"),
+  ipmx: icon("M3 5h11v8H3zM10 13v6h11v-8h-7M6 9h5"),
+  sdvoe: icon("M3 5h8v6H3zM13 13h8v6h-8zM7 11v5h6M17 13V8h-6"),
   ptp: icon("M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2"),
   artnet: icon("M9 3h6l-1 6h-4zM12 9v3M6 21l6-9 6 9"),
   sacn: icon("M12 4a8 8 0 1 0 0 16M12 8a4 4 0 1 0 0 8M16 12h5"),
@@ -81,13 +84,24 @@ const KEYWORDS = {
   "stream-omt": "Open Media Transport vMix",
   "tool-ntp-client": "time clock",
   "local-ports": "used occupied in use listening conflict",
+  st2110: "SMPTE video",
+  ipmx: "VSF TR-10",
+  sdvoe: "BlueRiver encoder decoder",
 };
 export const keywordsOf = ({ id }) => `${KEYWORDS[id] ?? ""} ${isProtocol(id) ? PROTOCOL_KEYWORDS : ""}`;
 
 /** What the empty pages of streams say about finding them. */
 export const STREAMS_HINT =
   "A scan lists the streaming servers it finds, the streams you saved, and those that pass this computer. Servers do not tell which streams they have, so save the address of a stream to have it checked.";
-export const OMT_HINT = "Lists the Open Media Transport sources that announce themselves on this network during a scan.";
+const MEDIA_STREAMS_HINT =
+  "A scan lists the streams that senders describe over NMOS or announce over SAP, and those whose traffic passes this computer.";
+/** What other empty pages say about it, where a scan finds less than one might expect. */
+export const HINTS = {
+  "stream-omt": "Lists the Open Media Transport sources that announce themselves on this network during a scan.",
+  st2110: MEDIA_STREAMS_HINT,
+  ipmx: MEDIA_STREAMS_HINT,
+  sdvoe: "A scan lists the encoders and decoders that announce themselves on this network, and those a BlueRiver control server knows.",
+};
 
 const SAVED_STATUS = ["Online", "Offline", "Not checked"];
 const SCHEMES = { RTSP: "rtsp", RTMP: "rtmp", HLS: "http", SRT: "srt", WebRTC: "http" };
@@ -158,6 +172,9 @@ export const SECTIONS = [
       { id: "dante", title: "Dante" },
       { id: "nmos", title: "NMOS" },
       { id: "streams", title: "AES67 / SAP" },
+      { id: "st2110", title: "ST 2110" },
+      { id: "ipmx", title: "IPMX" },
+      { id: "sdvoe", title: "SDVoE" },
       { id: "ptp", title: "PTP Clocks" },
       { id: "universes", title: "DMX Universes" },
       { id: "mdns", title: "mDNS Services" },
@@ -220,6 +237,9 @@ export const COUNTS = [
   { id: "dante", title: "Dante" },
   { id: "nmos", title: "NMOS" },
   { id: "streams", title: "AES67 Streams" },
+  { id: "st2110", title: "ST 2110 Streams" },
+  { id: "ipmx", title: "IPMX Streams" },
+  { id: "sdvoe", title: "SDVoE Devices" },
   { id: "live-streams", title: "Live Streams" },
   { id: "ndi", title: "NDI Sources" },
   { id: "ptp", title: "PTP Masters", counts: (t, r) => cell(t, r, "State") !== "Slave" },
@@ -271,7 +291,7 @@ export function shownColumns(table) {
 
 /** Columns holding addresses and identifiers render in the monospaced face. */
 export const isMonoColumn = (column) =>
-  /IP|MAC|Address|ID|Grandmaster|Group|Chassis|CID|Local|Remote|Multicast|^Sources?$/.test(column);
+  /IP|MAC|Address|ID|Grandmaster|Group|Chassis|CID|Local|Remote|Multicast|Destination|Reference Clock|^Sources?$/.test(column);
 
 /** Columns holding amounts line up on the right. */
 export const isAmountColumn = (column) =>
@@ -287,8 +307,8 @@ export const isStateColumn = (column) => /^(Severity|Status|State|DHCP|Level)$/.
  */
 const COLUMN_WIDTHS = [
   [/^Open$/, 286],
-  [/Description|Details|Message|TXT|Services|Capabilities|sysDescr|Content|Members|VLANs|What to Do|Tagged|Found Via|Seen Via|Extensions|Faults|^Stream$/, 220],
-  [/Clock ID|Grandmaster|CID|Node ID|Session ID|Peer ID|Identifier/, 220],
+  [/Description|Details|Message|TXT|Services|Capabilities|sysDescr|Content|Format|Sends|Members|VLANs|What to Do|Tagged|Found Via|Seen Via|Extensions|Faults|^Stream$/, 220],
+  [/Clock ID|Grandmaster|CID|Node ID|Session ID|Peer ID|Identifier|Destination|Reference Clock/, 220],
   [/MAC|Chassis|sysObjectID|^Local$|^Remote$/, 160],
   [/IP Address|Address$|DHCP Server|Multicast|^Group$|^Sources?$|^State$/, 140],
   [/^(PID|VLAN|Universe|Domain|Steps|Channels|Share|Level|ESTA|API|Version)$/, 80],

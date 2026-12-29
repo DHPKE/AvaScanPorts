@@ -1,6 +1,7 @@
 //! Session Announcement Protocol (RFC 2974) and the subset of SDP (RFC 8866)
-//! used by AES67 / SMPTE ST 2110 audio streams.
+//! used by AES67, SMPTE ST 2110 and IPMX streams.
 
+use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
 /// SAP UDP port.
@@ -33,6 +34,57 @@ pub struct Sdp {
     pub channels: Option<u32>,
     pub ptime: Option<String>,
     pub ptp_reference: Option<String>,
+    /// The sender, when a source filter names it.
+    pub source: Option<Ipv4Addr>,
+    /// Where the ST 2022-7 redundant copy goes, unless it is the same address.
+    pub redundant: Option<Ipv4Addr>,
+    /// The format parameters; one without a value, such as `IPMX`, is empty.
+    pub parameters: BTreeMap<String, String>,
+    /// How the content is protected: HDCP, or the privacy encryption of IPMX.
+    pub protection: Option<&'static str>,
+}
+
+impl Sdp {
+    /// The format in words, such as `1920×1080p59.94 YCbCr-4:2:2 10 bit`.
+    pub fn format(&self) -> String {
+        if let (Some(width), Some(height)) = (self.parameter("width"), self.parameter("height")) {
+            let scan = match self.parameters.contains_key("interlace") {
+                true => 'i',
+                false => 'p',
+            };
+            let rate = self.parameter("exactframerate").map(frame_rate);
+            let mut format = format!("{width}×{height}{scan}{}", rate.unwrap_or_default());
+            if let Some(sampling) = self.parameter("sampling") {
+                format.push_str(&format!(" {sampling}"));
+            }
+            if let Some(depth) = self.parameter("depth") {
+                format.push_str(&format!(" {depth} bit"));
+            }
+            return format;
+        }
+        match (self.sample_rate, self.channels) {
+            // Video and data all count time in units of 1/90000 s.
+            (Some(rate), Some(channels)) if rate != 90_000 => {
+                format!("{} {rate} Hz × {channels}", self.encoding)
+            }
+            _ => self.encoding.clone(),
+        }
+    }
+
+    pub fn parameter(&self, name: &str) -> Option<&str> {
+        self.parameters.get(name).map(String::as_str)
+    }
+}
+
+/// A frame rate such as `60000/1001` as `59.94`.
+fn frame_rate(exact: &str) -> String {
+    let number = |text: &str| text.parse::<f64>().ok();
+    match exact.split_once('/').map(|(n, d)| (number(n), number(d))) {
+        Some((Some(frames), Some(seconds))) if seconds > 0.0 => {
+            format!("{:.2}", frames / seconds)
+        }
+        _ => exact.to_string(),
+    }
 }
 
 /// Parses a SAP packet carrying an SDP payload.
@@ -65,17 +117,29 @@ pub fn parse(buf: &[u8]) -> Option<Announcement> {
 }
 
 /// Parses the stream-relevant lines of an SDP document. Only the first media
-/// section is described, so group, port and encoding always belong together
-/// (later sections are usually the ST 2022-7 redundant copy).
+/// section is described, so group, port and encoding always belong together;
+/// of the second one, usually the ST 2022-7 redundant copy, only the address is kept.
 pub fn parse_sdp(text: &str) -> Sdp {
     let mut sdp = Sdp::default();
     let mut payload_type = None;
-    let mut in_media = false;
+    let mut media_sections = 0;
     for line in text.lines().map(str::trim) {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
         match key {
+            "m" => {
+                media_sections += 1;
+                if media_sections == 1 {
+                    let fields: Vec<_> = value.split_whitespace().collect();
+                    sdp.port = fields.get(1).and_then(|p| p.parse().ok());
+                    payload_type = fields.get(3).map(|p| p.to_string());
+                }
+            }
+            "c" if media_sections == 2 => {
+                sdp.redundant = connection_address(value).filter(|a| Some(*a) != sdp.connection);
+            }
+            _ if media_sections > 1 => {}
             "s" => sdp.session_name = value.to_string(),
             "o" => {
                 let fields: Vec<_> = value.split_whitespace().collect();
@@ -83,25 +147,18 @@ pub fn parse_sdp(text: &str) -> Sdp {
                 sdp.origin_address = fields.get(5).unwrap_or(&"").to_string();
             }
             // A media-level connection overrides the session-level one.
-            "c" if sdp.connection.is_none() || in_media => {
-                sdp.connection = value
-                    .split_whitespace()
-                    .nth(2)
-                    .and_then(|a| a.split('/').next())
-                    .and_then(|a| a.parse().ok());
-            }
-            "m" if in_media => break,
-            "m" => {
-                in_media = true;
-                let fields: Vec<_> = value.split_whitespace().collect();
-                sdp.port = fields.get(1).and_then(|p| p.parse().ok());
-                payload_type = fields.get(3).map(|p| p.to_string());
-            }
+            "c" => sdp.connection = connection_address(value),
             "a" => parse_attribute(&mut sdp, value, payload_type.as_deref()),
             _ => {}
         }
     }
     sdp
+}
+
+/// The address in a connection line such as `IN IP4 239.69.1.20/32`.
+fn connection_address(value: &str) -> Option<Ipv4Addr> {
+    let address = value.split_whitespace().nth(2)?;
+    address.split('/').next()?.parse().ok()
 }
 
 fn parse_attribute(sdp: &mut Sdp, attr: &str, payload_type: Option<&str>) {
@@ -124,13 +181,42 @@ fn parse_attribute(sdp: &mut Sdp, attr: &str, payload_type: Option<&str>) {
             // e.g. "ptp=IEEE1588-2008:00-1D-C1-FF-FE-12-34-56:0"
             sdp.ptp_reference = Some(value.trim_start_matches("ptp=").to_string());
         }
+        "fmtp" => {
+            let Some((_, parameters)) = value
+                .split_once(' ')
+                .filter(|(pt, _)| payload_type.is_none_or(|p| p == *pt))
+            else {
+                return;
+            };
+            sdp.parameters = parameters
+                .split(';')
+                .map(|p| p.split_once('=').unwrap_or((p, "")))
+                .map(|(name, value)| (name.trim().to_string(), value.trim().to_string()))
+                .filter(|(name, _)| !name.is_empty())
+                .collect();
+        }
+        // e.g. "incl IN IP4 239.20.0.1 192.168.1.20"
+        "source-filter" => {
+            sdp.source = value.split_whitespace().nth(4).and_then(|a| a.parse().ok());
+        }
+        "hkep" => sdp.protection = Some("HDCP"),
+        "privacy" => sdp.protection = Some("Encrypted"),
         _ => {}
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// After the example in VSF TR-10-2.
+    pub const IPMX_VIDEO: &str = "v=0\r\no=- 1 1 IN IP4 10.0.0.5\r\ns=IP video OUT 1\r\n\
+        t=0 0\r\nm=video 10000 RTP/AVP 96\r\nc=IN IP4 239.20.0.1/128\r\n\
+        a=source-filter: incl IN IP4 239.20.0.1 10.0.0.5\r\na=rtpmap:96 raw/90000\r\n\
+        a=fmtp:96 sampling=YCbCr-4:2:2; width=1920; height=1080; \
+        exactframerate=60000/1001; depth=10; TCS=SDR; colorimetry=BT709; PM=2110GPM; \
+        SSN=ST2110-20:2017; TP=2110TPN; IPMX; measuredpixclk=148550104; vtotal=1125; \
+        htotal=2200\r\na=ts-refclk:localmac=00-20-FC-32-2F-40\r\na=mediaclk:sender\r\n";
 
     const SDP: &str = "v=0\r\no=- 1311738121 1311738121 IN IP4 192.168.1.20\r\n\
         s=Stage Box 1\r\nc=IN IP4 239.69.1.20/32\r\nt=0 0\r\n\
@@ -169,6 +255,16 @@ mod tests {
         );
         assert_eq!(sdp.connection, Some(Ipv4Addr::new(239, 1, 1, 1)));
         assert_eq!((sdp.port, sdp.encoding.as_str()), (Some(5000), "raw"));
+        assert_eq!(sdp.redundant, Some(Ipv4Addr::new(239, 2, 2, 2)));
+    }
+
+    #[test]
+    fn describes_video() {
+        let sdp = parse_sdp(IPMX_VIDEO);
+        assert_eq!(sdp.format(), "1920×1080p59.94 YCbCr-4:2:2 10 bit");
+        assert_eq!(sdp.source, Some(Ipv4Addr::new(10, 0, 0, 5)));
+        assert_eq!(sdp.parameter("IPMX"), Some(""));
+        assert_eq!(sdp.protection, None);
     }
 
     #[test]

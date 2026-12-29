@@ -1,6 +1,6 @@
 // AvaScan front end: polls the Rust engine for snapshots and renders them.
 
-import { ICONS, OMT_HINT, PROTOCOL_PAGES, SECTIONS, STREAMS_HINT, VENDOR_ICONS, cell, isProtocol, keywordsOf, protocolTool, previewOf, sectionOfCheck, streamOf } from "./sections.js";
+import { HINTS, ICONS, PROTOCOL_PAGES, SECTIONS, STREAMS_HINT, VENDOR_ICONS, cell, isProtocol, keywordsOf, protocolTool, previewOf, sectionOfCheck, streamOf } from "./sections.js";
 import { copyText, count, escapeHtml, patch } from "./dom.js";
 import { describeRows, drawTable, linesOf, matchingRows, revealLine, toCsv } from "./table.js";
 import { deviceOf, drawInspector, rowText } from "./inspector.js";
@@ -332,7 +332,7 @@ function renderTablePage(table) {
   setTitle(title, describeRows(table, rows));
   if (!table.rows.length) {
     const pages = pagesOf(table.id).map(({ id }) => id);
-    const hint = !pages.length ? scanHint() : table.id === "stream-omt" ? OMT_HINT : STREAMS_HINT;
+    const hint = HINTS[table.id] ?? (pages.length ? STREAMS_HINT : scanHint());
     return patch(ui.view, emptyState(`No ${table.title}`, hint, emptyStreamActions(pages)));
   }
   if (!rows.length) {

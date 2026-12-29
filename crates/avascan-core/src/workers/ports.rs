@@ -1,7 +1,7 @@
 //! Service discovery on known hosts: which management and control ports are
 //! open, and what answers on them (HTTP page titles, SSH banners, NTP servers).
 
-use super::Ctx;
+use super::{sdvoe, Ctx};
 use crate::limits::{self, Capped};
 use crate::names::NameSource;
 use crate::protocols::{live, ntp, rtmp, srt};
@@ -34,6 +34,8 @@ pub const PORTS: &[(u16, &str)] = &[
     (5343, "Stream Deck Dock"),
     (5900, "VNC"),
     (5960, "NDI"),
+    (6970, sdvoe::API),
+    (6980, sdvoe::API),
     (8000, "HTTP"),
     (8080, "HTTP"),
     (8443, "HTTPS"),
@@ -180,7 +182,7 @@ fn rtmp_answer(stream: &mut TcpStream) -> io::Result<Answer> {
     })
 }
 
-fn connect(ip: Ipv4Addr, port: u16) -> io::Result<TcpStream> {
+pub fn connect(ip: Ipv4Addr, port: u16) -> io::Result<TcpStream> {
     let stream = TcpStream::connect_timeout(&SocketAddr::from((ip, port)), CONNECT_TIMEOUT)?;
     stream.set_read_timeout(Some(READ_TIMEOUT))?;
     stream.set_write_timeout(Some(READ_TIMEOUT))?;
@@ -201,6 +203,9 @@ fn probe(ip: Ipv4Addr, port: u16, name: &str) -> Option<Answer> {
     }
     if name == live::SRT {
         return probe_srt(ip, port);
+    }
+    if name == sdvoe::API {
+        return sdvoe::Session::open(ip, port).map(|_| Answer::default());
     }
     let mut stream = connect(ip, port).ok()?;
     let answer = match name {
@@ -228,6 +233,9 @@ fn probe(ip: Ipv4Addr, port: u16, name: &str) -> Option<Answer> {
 }
 
 fn record(ctx: &Ctx, ip: Ipv4Addr, port: u16, name: &'static str, answer: Answer) {
+    if name == sdvoe::API {
+        sdvoe::list_devices_in_background(ctx, ip, port);
+    }
     let mut state = ctx.inventory.lock();
     if !state.services.admits(&(ip, port)) {
         return;

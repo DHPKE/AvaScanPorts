@@ -16,6 +16,7 @@ const web = (ip, port = 80) => ({ label: "Open Web Interface", url: `http://${ip
 const ssh = (ip) => ({ label: "Open SSH Terminal", url: `ssh://${ip}:22` });
 const vnc = (ip) => ({ label: "Open VNC Connection", url: `vnc://${ip}:5900` });
 
+const MEDIA_STREAM_COLUMNS = ["Stream", "Status", "Content", "Format", "Source", "Destination", "Port", "Reference Clock", "Protection", "Rate", "Found Via", "Last Seen"];
 const STREAM_COLUMNS = ["Protocol", "Status", "Server Address", "Client Address", "Stream", "Details", "Rate", "Last Seen"];
 const STREAMS = [
   [["RTSP", "Online", "192.168.10.60:554", "", "rtsp://192.168.10.60/stream2", "H264 video", "4.02 Mb/s", "12s"]],
@@ -112,6 +113,20 @@ const SNAPSHOT = {
     t("streams", "AES67 / SAP", ["Session", "Source", "Multicast", "Port", "Format", "Packet Time", "PTP Reference", "Last Seen"], [
       [["Stage Box 1 : 32", "192.168.10.31", "239.69.10.31", "5004", "L24 48000 Hz × 8", "1 ms", "IEEE1588-2008:00-1D-C1-FF-FE-4A-0B-21:0", "4s"]],
       [["Playout Main", "192.168.10.55", "239.69.10.55", "5004", "L24 48000 Hz × 2", "1 ms", "IEEE1588-2008:F0-AD-4E-FF-FE-10-AA-05:0", "7s"]],
+    ]),
+    t("st2110", "ST 2110 Streams", MEDIA_STREAM_COLUMNS, [
+      [["Gateway 2110 Video 1", "In traffic", "ST 2110-20 video", "1920×1080p50.00 YCbCr-4:2:2 10 bit", "192.168.10.61", "239.100.1.1, 239.200.1.1", "20000", "IEEE1588-2008:F0-AD-4E-FF-FE-10-AA-05:127", "", "2.18 Gb/s", "NMOS, Traffic", "0s"]],
+      [["Gateway 2110 Audio 1", "Active", "AES67 / ST 2110-30 audio", "L24 48000 Hz × 8", "192.168.10.61", "239.100.2.1", "20000", "IEEE1588-2008:F0-AD-4E-FF-FE-10-AA-05:127", "", "", "NMOS", "12s"]],
+      [["Gateway 2110 Data 1", "Idle", "ST 2110-40 ancillary data", "smpte291", "192.168.10.61", "239.100.3.1", "20000", "IEEE1588-2008:F0-AD-4E-FF-FE-10-AA-05:127", "", "", "NMOS", "12s"]],
+      [["", "In traffic", "Video, likely ST 2110-20", "", "192.168.10.95", "239.100.1.9", "20000", "", "", "1.34 Gb/s", "Traffic", "0s"]],
+    ]),
+    t("ipmx", "IPMX Streams", MEDIA_STREAM_COLUMNS, [
+      [["Lectern HDMI", "Active", "ST 2110-22 JPEG XS video", "3840×2160p59.94 YCbCr-4:2:2 10 bit", "192.168.10.96", "239.20.0.1", "10000", "localmac=00-20-FC-32-2F-40", "HDCP", "", "NMOS", "8s"]],
+    ]),
+    t("sdvoe", "SDVoE Devices", ["Device", "Role", "IP Address", "MAC Address", "Status", "Sends", "Chipset", "Firmware", "Found Via", "Last Seen"], [
+      [["", "Server", "192.168.10.110", "00:1e:c0:11:20:01", "", "", "", "", "SDVoE API", "40s"]],
+      [["Stage camera", "Encoder", "192.168.10.111", "00:1e:c0:f0:36:68", "Active", "HDMI 224.1.1.9, HDMI_AUDIO 224.1.1.10", "AVP2000", "2.3.0.1", "Announcement, SDVoE API", "2s"]],
+      [["Foyer screen", "Decoder", "192.168.10.112", "00:1e:c0:f0:4d:9c", "Active", "", "AVP2000", "2.3.0.1", "Announcement, SDVoE API", "3s"]],
     ]),
     t("ptp", "PTP Clocks", ["Version", "Domain", "Clock ID", "IP Address", "State", "Priority 1", "Class", "Accuracy", "Priority 2", "Grandmaster", "Steps", "Time Source", "Sync", "Last Seen"], [
       [["PTPv2", "0", "f0:ad:4e:ff:fe:10:aa:05", "192.168.10.55", "Grandmaster", "100", "6", "100 ns", "128", "f0:ad:4e:ff:fe:10:aa:05", "0", "GNSS", "125 ms", "0s"], true],
