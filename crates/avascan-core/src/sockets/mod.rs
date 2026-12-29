@@ -1,14 +1,18 @@
 //! The ports of this computer that are taken: which program or service listens
 //! on each, and what to tell a server or client that wants one of them.
 
-#[cfg(target_os = "linux")]
-mod linux;
+// Each names the owners of sockets the way its system allows.
+#[cfg_attr(target_os = "linux", path = "linux.rs")]
+#[cfg_attr(target_os = "macos", path = "macos.rs")]
+#[cfg_attr(windows, path = "windows.rs")]
+mod owners;
 
 use crate::protocols::frame::{tcp_service, udp_service};
 use crate::protocols::vendor;
 use crate::records::LocalPort;
 use crate::workers::ports::service_name;
 use netstat2::{AddressFamilyFlags, ProtocolFlags, ProtocolSocketInfo, SocketInfo, TcpState};
+use owners::Owners;
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 
@@ -103,24 +107,10 @@ fn bound(socket: &SocketInfo) -> Option<(Transport, IpAddr, u16)> {
     (port != 0).then_some((transport, address, port))
 }
 
-#[cfg(target_os = "linux")]
-use linux::Owners;
-
-/// Names the programs behind sockets; elsewhere than on Linux only their
-/// process IDs are known.
+/// What a program without a name is listed under.
 #[cfg(not(target_os = "linux"))]
-struct Owners;
-
-#[cfg(not(target_os = "linux"))]
-impl Owners {
-    fn new() -> Self {
-        Self
-    }
-
-    fn name(&self, socket: &SocketInfo) -> String {
-        let pid = socket.associated_pids.first();
-        pid.map(|pid| format!("process {pid}")).unwrap_or_default()
-    }
+fn process(pid: u32) -> String {
+    format!("process {pid}")
 }
 
 #[cfg(test)]
