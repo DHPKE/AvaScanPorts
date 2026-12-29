@@ -5,7 +5,7 @@ import { copyText, count, escapeHtml, patch } from "./dom.js";
 import { describeRows, drawTable, linesOf, matchingRows, revealLine, toCsv } from "./table.js";
 import { deviceOf, drawInspector, rowText } from "./inspector.js";
 import { captureProblem, drawOverview, problems } from "./overview.js";
-import { TOOLS, initTools, pollTools, renderTool, updateTool, isRunning, prefillTool } from "./tools.js";
+import { TOOLS, checkStream, initTools, pollTools, renderTool, updateTool, isRunning, prefillTool } from "./tools.js";
 import { initAnalyzer, openAnalyzer, closeAnalyzer, pollAnalyzer, renderAnalyzer, analyzedDevice } from "./analyzer.js";
 import { initDhcp, showDhcpPage, updateDhcp } from "./dhcp.js";
 import { initPlayer, openPreview } from "./player.js";
@@ -527,9 +527,8 @@ ui.inspectorBody.addEventListener("click", (e) => {
     const { title, ...stream } = previewOf(table, state.selected.row);
     openPreview({ port: 0, ...stream }, title);
   } else if (action === "check-stream") {
-    const { kind, address } = streamOf(table, state.selected.row);
-    prefillTool(kind, address);
-    openCheck(kind);
+    const stream = streamOf(table, state.selected.row);
+    attempt(() => checkStream(stream));
   } else if (action === "remove-stream") {
     removeStream(streamOf(table, state.selected.row));
   } else if (action === "show-host") {

@@ -163,6 +163,17 @@ export function prefillTool(kind, host) {
   if (!isRunning(kind)) drafts.set(kind, { ...drafts.get(kind), "tool-host": host });
 }
 
+/** Opens the check of a stream with its address, in place of a check that still runs. */
+export async function checkStream({ kind, address }) {
+  if (isRunning(kind)) {
+    await env.invoke("tool_stop", { kind });
+    running.delete(kind);
+  }
+  // A login or key typed for another stream does not belong to this one.
+  drafts.set(kind, { "tool-host": address, "tool-username": "", "tool-stream-key": "" });
+  env.openCheck(kind);
+}
+
 /** Keeps what is typed on a page, and puts it back. */
 function keepDraft(kind, page) {
   const fields = [...page.querySelectorAll("input[id], select[id]")].filter((f) => f.type !== "password" && !f.closest(".node-tree, #node-form"));
