@@ -10,7 +10,7 @@ use crate::tls;
 use crate::util::unescape;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
 use url::{Position, Url};
 
@@ -67,9 +67,10 @@ const BANNER_DEADLINE: Duration = Duration::from_secs(4);
 const MAX_BANNER: usize = 16 * 1024;
 /// Most redirects followed to the start page of a web server.
 const MAX_REDIRECTS: usize = 2;
-/// Most scripts of a web page that are read, and most of each.
+/// Most scripts of a web page that are read.
 const MAX_SCRIPTS: usize = 8;
-const MAX_SCRIPT: usize = 512 * 1024;
+/// Most of a web page or script that is read.
+const MAX_WEB_FILE: usize = 512 * 1024;
 const PARALLEL: usize = 32;
 const ROUND_INTERVAL: Duration = Duration::from_secs(20);
 const RESCAN_AFTER: Duration = Duration::from_secs(300);
@@ -206,13 +207,13 @@ pub fn connect(ip: Ipv4Addr, port: u16) -> io::Result<TcpStream> {
     Ok(stream)
 }
 
-/// The response to a request for `url`, at most `limit` bytes of it.
-fn http_get(stream: &mut (impl Read + Write), url: &Url, limit: usize) -> io::Result<String> {
+/// The response to a request for `url`.
+fn http_get(stream: &mut (impl Read + Write), url: &Url) -> io::Result<String> {
     let host = &url[Position::BeforeHost..Position::AfterPort];
     let path = &url[Position::BeforePath..Position::AfterQuery];
     let request = format!("GET {path} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: AvaScan\r\n\r\n");
     stream.write_all(request.as_bytes())?;
-    Ok(read_some(stream, limit))
+    Ok(read_some(stream, MAX_WEB_FILE))
 }
 
 /// The start page of the web server at `start`, following redirects within the
@@ -222,17 +223,26 @@ fn start_page<S: Read + Write>(
     start: Url,
     connect: impl Fn() -> io::Result<S>,
 ) -> io::Result<(Url, String)> {
-    let mut page = (start.clone(), http_get(&mut stream, &start, MAX_BANNER)?);
+    let mut page = (start.clone(), http_get(&mut stream, &start)?);
     for _ in 0..MAX_REDIRECTS {
         let Some(url) = redirect(&page.0, &page.1) else {
             break;
         };
-        let Ok(response) = connect().and_then(|mut s| http_get(&mut s, &url, MAX_BANNER)) else {
+        let Ok(response) = connect().and_then(|mut s| http_get(&mut s, &url)) else {
             break;
         };
         page = (url, response);
     }
     Ok(page)
+}
+
+/// A file of the web server at `server`, if it has it.
+pub fn web_file(server: SocketAddrV4, path: &str) -> Option<String> {
+    let url = Url::parse(&format!("http://{server}{path}")).ok()?;
+    let mut stream = connect(*server.ip(), server.port()).ok()?;
+    let response = http_get(&mut stream, &url).ok()?;
+    let (head, body) = split_response(&response);
+    (status(head) == "200").then(|| body.to_string())
 }
 
 /// Where a response redirects to, if that is on the same server.
@@ -403,6 +413,8 @@ fn forget(ctx: &Ctx, ip: Ipv4Addr, port: u16) {
     let Some(service) = state.services.remove(&(ip, port)) else {
         return;
     };
+    let server = SocketAddrV4::new(ip, port);
+    state.found_streams.retain(|_, s| s.server != server);
     state.log("Info", format!("{} closed on {ip}:{port}", service.name));
     if let Some(host) = state.hosts.get_mut(&ip) {
         host.open_ports.remove(&port);
@@ -516,8 +528,7 @@ fn page_streams(ip: Ipv4Addr, port: u16, url: &Url, response: &str) -> Vec<&'sta
     let mut next = 0;
     while let Some(script) = scripts.get(next).cloned() {
         next += 1;
-        let response =
-            connect(ip, port).and_then(|mut stream| http_get(&mut stream, &script, MAX_SCRIPT));
+        let response = connect(ip, port).and_then(|mut stream| http_get(&mut stream, &script));
         let Ok(response) = response else { break };
         let (_, code) = split_response(&response);
         for protocol in web_streams(port, None, code) {
@@ -714,7 +725,11 @@ mod tests {
                 let len = stream.read(&mut request).unwrap();
                 let request = String::from_utf8_lossy(&request[..len]);
                 let body = match request.split(' ').nth(1).unwrap() {
-                    "/" => "<script type=\"module\" src=\"/js/site.js?v=2\"></script>",
+                    // Pages often name their scripts at the end.
+                    "/" => &format!(
+                        "{}<script type=\"module\" src=\"/js/site.js?v=2\"></script>",
+                        " ".repeat(20_000)
+                    ),
                     "/js/site.js?v=2" => {
                         "import {play} from './player.js'; import '//other.example/x.js'"
                     }

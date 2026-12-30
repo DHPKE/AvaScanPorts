@@ -1,18 +1,21 @@
 //! Follows an HLS playlist and downloads every new segment, as a player does.
 
-use super::{failed, http_agent, Address, Monitor};
-use crate::protocols::hls::{self, Media, Playlist, Segment};
+use super::{failed, http_agent, http_agent_following, Address, Monitor};
+use crate::protocols::hls::{self, Media, Playlist, Segment, Variant};
 use crate::protocols::mpegts;
 use crate::tools::preview::mp4;
 use crate::util::{bitrate, join};
 use std::io;
 use std::time::{Duration, Instant};
-use ureq::Agent;
+use ureq::http::Response;
+use ureq::{Agent, Body};
 use url::Url;
 
 const MAX_PLAYLIST: u64 = 4 << 20;
 /// Largest segment downloaded.
 const MAX_SEGMENT: u64 = 256 << 20;
+/// Most redirects followed to a playlist within the server.
+const MAX_REDIRECTS: usize = 3;
 /// Players start this many segments before the end of a live playlist.
 const START_BEHIND: usize = 3;
 /// A live playlist without a new segment for this many segment lengths has stalled.
@@ -35,12 +38,8 @@ pub fn check(address: &Address, monitor: &mut Monitor) -> io::Result<()> {
             ];
             monitor.info(format!("Offers {}", join(details.into_iter().flatten())));
         }
-        let best = variants
-            .iter()
-            .max_by_key(|variant| variant.bandwidth)
-            .ok_or_else(|| failed("The playlist offers nothing to play"))?;
-        let details = [&best.resolution, &best.codecs].into_iter().flatten();
-        monitor.tracks.replace(join(details));
+        let best = best_of(variants)?;
+        monitor.tracks.replace(describe_variant(best));
         // A check plays the picture only; a preview its sound too.
         let group = best.sound.as_ref().filter(|_| monitor.viewer.is_some());
         let own = group.and_then(|group| sounds.iter().find(|sound| sound.group == *group));
@@ -83,6 +82,38 @@ pub fn check(address: &Address, monitor: &mut Monitor) -> io::Result<()> {
             follower.media = media(client.playlist(&follower.url)?)?;
         }
     }
+}
+
+/// What the playlist at an address offers, without playing it.
+pub fn look(address: &Address) -> io::Result<String> {
+    let client = Client {
+        agent: http_agent_following(0),
+        login: None,
+    };
+    let mut url = address.url.clone();
+    for _ in 0..MAX_REDIRECTS {
+        let answer = client.ask(&url)?;
+        let location = answer.headers().get("Location");
+        let target = location.and_then(|to| url.join(to.to_str().ok()?).ok());
+        match target.filter(|to| answer.status().is_redirection() && to.origin() == url.origin()) {
+            Some(target) => url = target,
+            None => break,
+        }
+    }
+    match client.playlist(&url)? {
+        Playlist::Master(variants, _) => Ok(describe_variant(best_of(&variants)?)),
+        Playlist::Media(_) => Ok(String::new()),
+    }
+}
+
+fn best_of(variants: &[Variant]) -> io::Result<&Variant> {
+    let best = variants.iter().max_by_key(|variant| variant.bandwidth);
+    best.ok_or_else(|| failed("The playlist offers nothing to play"))
+}
+
+fn describe_variant(variant: &Variant) -> String {
+    let details = [&variant.resolution, &variant.codecs];
+    join(details.into_iter().flatten())
 }
 
 fn media(playlist: Playlist) -> io::Result<Media> {
@@ -252,12 +283,16 @@ impl Client {
         hls::parse(&String::from_utf8_lossy(&body)).ok_or_else(|| failed("Not an HLS playlist"))
     }
 
-    fn get(&self, url: &Url, limit: u64) -> io::Result<Vec<u8>> {
+    fn ask(&self, url: &Url) -> io::Result<Response<Body>> {
         let mut request = self.agent.get(url.as_str()).header("User-Agent", "AvaScan");
         if let Some(login) = &self.login {
             request = request.header("Authorization", login);
         }
-        let mut answer = request.call().map_err(|e| failed(e.to_string()))?;
+        request.call().map_err(|e| failed(e.to_string()))
+    }
+
+    fn get(&self, url: &Url, limit: u64) -> io::Result<Vec<u8>> {
+        let mut answer = self.ask(url)?;
         match answer.status().as_u16() {
             200..=299 => {}
             401 | 403 => return Err(failed("The server refuses access: check the login")),

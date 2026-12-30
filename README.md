@@ -9,7 +9,7 @@ lighting, show control and timing devices (Dante, AES67, ST 2110, IPMX, SDVoE, N
 Art-Net, sACN, PJLink, PosiStageNet, OSCQuery, Ableton Link, LLDP, SNMP, VLANs,
 multicast, ...) and live streams (RTSP, RTMP, HLS, SRT, WebRTC, MPEG-TS), each
 with a stream check and a test image to send. Scans list the streaming servers
-they find and check the streams you save, which are kept in
+they find with their streams, and check the streams you save, which are kept in
 `/var/lib/avascan/streams.json`. It also has test servers and
 clients (TCP, UDP, WebSocket, MQTT, HTTP, PJLink, iPerf3, TFTP, NTP, OSC,
 Syslog, SNMP traps, Modbus, OPC UA), a DHCP server and a packet analyzer.
@@ -20,12 +20,12 @@ port is taken names the one that has it.
 
 ## Watching streams
 
-**Preview**, on the details of a stream or its check page, shows an HLS, SRT,
-MPEG-TS or WebRTC stream or an NDI® source in a window over the page. The device
-fetches the stream and hands it on without converting it, so the browser must be
-able to play it: H.264, or H.265, VP9 and AV1 where the browser has them, with
-AAC or Opus sound. WebRTC media goes straight from the server to the browser,
-which must reach it.
+Double-click a stream to open its check with the address filled in. **Preview**,
+there or on the details of a stream, shows an HLS, SRT, MPEG-TS or WebRTC stream
+or an NDI® source in a window over the page. The device fetches the stream and
+hands it on without converting it, so the browser must be able to play it: H.264,
+or H.265, VP9 and AV1 where the browser has them, with AAC or Opus sound. WebRTC
+media goes straight from the server to the browser, which must reach it.
 
 NDI shows the source's small preview picture without sound. It needs NDI's own
 library on the device, which its licence keeps out of AvaScan: copy `libndi.so.6`
