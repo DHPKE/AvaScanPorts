@@ -57,7 +57,7 @@ pub const PORTS: &[(u16, &str)] = &[
 ];
 
 /// Only iPhones and iPads listen here, and they tell little else about themselves.
-const APPLE_MOBILE: u16 = 62078;
+pub const APPLE_MOBILE: u16 = 62078;
 /// Where the MediaMTX server offers streams to players and browsers.
 const MEDIAMTX_HLS: u16 = 8888;
 const MEDIAMTX_WEBRTC: u16 = 8889;
@@ -87,34 +87,60 @@ pub fn run(ctx: Ctx) {
     let mut scanned: HashMap<Ipv4Addr, Instant> = HashMap::new();
     let mut phones_tried = Instant::now();
     loop {
-        let neighbors: Vec<(Ipv4Addr, bool)> = ctx
-            .inventory
-            .lock()
-            .hosts
-            .values()
-            .filter(|h| ctx.iface.is_neighbor(h.ip))
-            .map(|h| (h.ip, h.names.best().is_none()))
-            .collect();
-        let (due, waiting): (Vec<_>, Vec<_>) = neighbors
-            .into_iter()
-            .partition(|(ip, _)| scanned.get(ip).is_none_or(|t| t.elapsed() > RESCAN_AFTER));
+        let (due, nameless) = hosts_to_probe(&ctx, &scanned);
         // Port by port, so no device gets all its probes at once.
         let mut jobs: Vec<Job> = PORTS
             .iter()
-            .flat_map(|&(port, name)| due.iter().map(move |&(ip, _)| (ip, port, name)))
+            .flat_map(|&(port, name)| due.iter().map(move |&ip| (ip, port, name)))
             .collect();
         // Phones sleep most of the time, so those without a name are tried again and again.
         if phones_tried.elapsed() > PHONE_INTERVAL {
             phones_tried = Instant::now();
-            let nameless = waiting.iter().filter(|(_, nameless)| *nameless);
-            jobs.extend(nameless.map(|&(ip, _)| (ip, APPLE_MOBILE, service_name(APPLE_MOBILE))));
+            let nameless = nameless.into_iter();
+            jobs.extend(nameless.map(|ip| (ip, APPLE_MOBILE, service_name(APPLE_MOBILE))));
         }
         scan(&ctx, &jobs);
-        scanned.extend(due.into_iter().map(|(ip, _)| (ip, Instant::now())));
+        if !ctx.running() {
+            return;
+        }
+        let mut state = ctx.inventory.lock();
+        let now = Instant::now();
+        for ip in due {
+            scanned.insert(ip, now);
+            if let Some(host) = state.hosts.get_mut(&ip) {
+                host.ports_checked = host.is_online(now);
+            }
+        }
+        drop(state);
         if !ctx.sleep(ROUND_INTERVAL) {
             return;
         }
     }
+}
+
+/// The hosts whose ports are due, and those without a name among the others.
+/// `scanned` tells when each was probed last.
+fn hosts_to_probe(
+    ctx: &Ctx,
+    scanned: &HashMap<Ipv4Addr, Instant>,
+) -> (Vec<Ipv4Addr>, Vec<Ipv4Addr>) {
+    let (mut due, mut nameless) = (Vec::new(), Vec::new());
+    let now = Instant::now();
+    let mut state = ctx.inventory.lock();
+    let hosts = state.hosts.values_mut();
+    // Hosts of an earlier scan are probed once they are heard from.
+    for host in hosts.filter(|h| ctx.iface.is_neighbor(h.ip) && !h.is_unheard()) {
+        let is_online = host.is_online(now);
+        let checked = scanned.get(&host.ip);
+        let is_back = is_online && !host.ports_checked;
+        if is_back || checked.is_none_or(|t| now - *t > RESCAN_AFTER) {
+            due.push(host.ip);
+        } else if host.names.best().is_none() {
+            nameless.push(host.ip);
+        }
+        host.ports_checked &= is_online;
+    }
+    (due, nameless)
 }
 
 /// Probes `jobs` on a fixed number of threads, each taking the next one when it is free.
@@ -127,7 +153,9 @@ fn scan(ctx: &Ctx, jobs: &[Job]) {
                     if !ctx.running() {
                         return;
                     }
-                    match probe(ip, port, name) {
+                    let again = || is_listed(ctx, ip, port).then(|| probe(ip, port, name));
+                    // One lost packet must not make a known service disappear.
+                    match probe(ip, port, name).or_else(|| again().flatten()) {
                         Some(answer) => record(ctx, ip, port, name, answer),
                         None => forget(ctx, ip, port),
                     }
@@ -135,6 +163,10 @@ fn scan(ctx: &Ctx, jobs: &[Job]) {
             });
         }
     });
+}
+
+fn is_listed(ctx: &Ctx, ip: Ipv4Addr, port: u16) -> bool {
+    ctx.inventory.lock().services.contains_key(&(ip, port))
 }
 
 /// What a service said about itself.

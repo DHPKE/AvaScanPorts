@@ -1,7 +1,39 @@
 //! Small formatting and byte-reading helpers shared by the protocol parsers.
 
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use std::io::{self, Write};
 use std::net::Ipv4Addr;
+use std::path::Path;
 use std::time::Duration;
+
+/// Reads a file of AvaScan's own; `None` if there is none yet.
+pub fn read_json<T: DeserializeOwned>(file: &Path) -> io::Result<Option<T>> {
+    match std::fs::read(file) {
+        Ok(text) => Ok(Some(serde_json::from_slice(&text)?)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Replaces a file as a whole, so a crash never leaves half of it. Only the
+/// user AvaScan runs as can read it.
+pub fn write_json(file: &Path, contents: &impl Serialize) -> io::Result<()> {
+    let text = serde_json::to_vec_pretty(contents)?;
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let new = file.with_extension("new");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut written = options.open(&new)?;
+    written.write_all(&text)?;
+    // A device can lose power right after this.
+    written.sync_all()?;
+    std::fs::rename(new, file)
+}
 
 /// Formats bytes as colon-separated lowercase hex, e.g. a MAC address or EUI-64.
 pub fn hex_colon(bytes: &[u8]) -> String {

@@ -28,6 +28,12 @@ impl NetInterface {
         crate::util::netmask(self.prefix)
     }
 
+    /// The subnet of this interface, such as `10.0.0.0/24`.
+    pub fn network(&self) -> String {
+        let network = Ipv4Addr::from(u32::from(self.ipv4) & self.mask());
+        format!("{network}/{}", self.prefix)
+    }
+
     /// True when `ip` is inside this interface's subnet.
     pub fn contains(&self, ip: Ipv4Addr) -> bool {
         u32::from(ip) & self.mask() == u32::from(self.ipv4) & self.mask()

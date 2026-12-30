@@ -57,12 +57,18 @@ const SNAPSHOT = {
   captureStatus: "Capturing",
   dhcp: null,
   dhcpServers: ["192.168.10.1"],
+  knownGood: { network: "192.168.10.0/24", saved: 1798650000, devices: 11 },
   tables: [
     t("issues", "Issues", ["Severity", "Problem", "Subject", "Details", "What to Do", "Since"], [
       [["Error", "IP address conflict", "192.168.10.40", "Answered by 00:0e:dd:61:7f:02, 00:0e:dd:61:7f:9a (or the device was replaced)", "Find both devices by MAC address and give one of them another address", "2m ago"], true],
       [["Warning", "No IGMP querier", "Network", "Multicast flows but no IGMP query was seen for 12m: snooping switches may flood or drop streams", "Turn on the IGMP querier on one switch of this VLAN", "10m ago"]],
       [["Warning", "Waiting for DHCP", "DIO-2-Rack (00:1d:c1:9f:00:12)", "No DHCP server answers this device", "Check the DHCP server and the port's VLAN, or give the device a fixed address", "4s ago"]],
       [["Info", "Spanning tree root", "32768 · 00:1b:21:aa:00:01", "Root bridge of this segment", "", "12m ago"]],
+    ]),
+    t("changes", "Changes", ["Change", "IP Address", "Name", "MAC Address", "Details", "Since"], [
+      [["Changed", "192.168.10.70", "Core-110f", "00:60:74:01:22:33", "Newly open: Q-SYS QRC 1710", "8m ago"]],
+      [["Missing", "192.168.10.80", "grandMA3-node", "00:50:c2:aa:01:80", "", "5m ago"], true],
+      [["New", "192.168.10.120", "iPhone or iPad", "3e:60:c6:20:18:5d", "", "2m ago"]],
     ]),
     t("hosts", "Devices", ["IP Address", "MAC Address", "Manufacturer", "Name", "Status", "Services", "Found Via", "Known As", "Last Seen"], [
       [["192.168.10.1", "a4:91:b1:20:11:01", "Cisco Systems, Inc", "core-sw01", "Online", "SSH 22, HTTP 80, HTTPS 443", "ARP, LLDP, Port scan, SNMP", "core-sw01 (LLDP, SNMP)", "2s"], false, [web("192.168.10.1"), ssh("192.168.10.1")]],
@@ -348,6 +354,7 @@ function analyzerPackets({ text, problemsOnly }) {
 }
 
 let toolLog = TOOL_LOG;
+let forgotten = null; // the known good state before the last change, for Undo
 let cleared = null; // the tables before the last Clear, for Undo
 
 /** Hands a file to the browser's downloads. */
@@ -373,6 +380,14 @@ export async function invoke(command, args) {
       return null;
     case "restore_results":
       SNAPSHOT.tables = cleared ?? SNAPSHOT.tables;
+      return null;
+    case "save_known_good":
+    case "forget_known_good":
+      forgotten = SNAPSHOT.knownGood;
+      SNAPSHOT.knownGood = command === "save_known_good" ? { network: "192.168.10.0/24", saved: Date.now() / 1000, devices: 10 } : null;
+      return null;
+    case "restore_known_good":
+      SNAPSHOT.knownGood = forgotten;
       return null;
     case "start_dhcp":
       SNAPSHOT.dhcp = args.config;

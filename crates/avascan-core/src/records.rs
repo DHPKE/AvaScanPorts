@@ -1,6 +1,6 @@
 //! Records kept in the inventory, and how each one renders as a table row.
 
-use crate::names::Names;
+use crate::names::{NameSource, Names};
 use crate::protocols::ptp::{GrandmasterInfo, Version};
 use crate::protocols::{clx, media::Standard, psn, sdvoe};
 use crate::sockets::Transport;
@@ -10,7 +10,7 @@ use crate::workers::ports::service_name;
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// A record that can be shown as a row of a table.
 pub trait Row {
@@ -77,8 +77,12 @@ pub struct Host {
     /// Last time the host itself was heard from: a packet, an answer or an
     /// announcement. A listing in the OS neighbour cache does not count.
     pub last_heard: Option<Instant>,
+    /// When an earlier scan saw the host, until this one finds its MAC.
+    pub remembered: Option<SystemTime>,
     pub dns_checked: bool,
     pub open_ports: BTreeSet<u16>,
+    /// Whether all ports were probed since the host came online.
+    pub ports_checked: bool,
     pub links: Vec<Link>,
 }
 
@@ -94,9 +98,22 @@ impl Host {
             sources: BTreeSet::new(),
             found: Instant::now(),
             last_heard: None,
+            remembered: None,
             dns_checked: false,
             open_ports: BTreeSet::new(),
+            ports_checked: false,
             links: Vec::new(),
+        }
+    }
+
+    /// A host as an earlier scan saw it at `time`.
+    pub fn remembered(ip: Ipv4Addr, mac: Option<[u8; 6]>, names: &Names, time: SystemTime) -> Self {
+        Self {
+            mac,
+            names: names.remembered(),
+            sources: [NameSource::EarlierScan.label()].into(),
+            remembered: Some(time),
+            ..Self::new(ip)
         }
     }
 
@@ -105,14 +122,34 @@ impl Host {
         self.last_heard.is_none_or(|t| t.elapsed() >= quiet)
     }
 
-    /// When the host was last heard from, or found if it never was.
-    pub fn last_seen(&self) -> Instant {
-        self.last_heard.unwrap_or(self.found)
+    /// Whether only an earlier scan has heard from the host.
+    pub fn is_unheard(&self) -> bool {
+        self.last_heard.is_none() && self.remembered.is_some()
+    }
+
+    /// How long ago the host was last heard from, or found if it never was.
+    pub fn silence(&self, now: Instant) -> Duration {
+        match self.remembered.filter(|_| self.is_unheard()) {
+            // A device without a battery for its clock can start in the past.
+            Some(time) => time.elapsed().unwrap_or(Self::OFFLINE_AFTER),
+            None => now.saturating_duration_since(self.last_heard.unwrap_or(self.found)),
+        }
+    }
+
+    /// The time of day the host was last heard from, or found if it never was.
+    pub fn seen_at(&self) -> SystemTime {
+        match self.remembered.filter(|_| self.is_unheard()) {
+            Some(time) => time,
+            None => {
+                let now = SystemTime::now();
+                now.checked_sub(self.silence(Instant::now())).unwrap_or(now)
+            }
+        }
     }
 
     /// Whether the host has been heard from lately, or was found only just now.
     pub fn is_online(&self, now: Instant) -> bool {
-        now - self.last_seen() < Self::OFFLINE_AFTER
+        self.silence(now) < Self::OFFLINE_AFTER
     }
 }
 
@@ -148,7 +185,7 @@ impl Row for Host {
             ),
             join(&self.sources),
             self.names.describe(),
-            ago(now - self.last_seen()),
+            ago(self.silence(now)),
         ]
     }
     fn links(&self) -> Vec<Link> {
@@ -1401,7 +1438,7 @@ pub struct NetworkDevice {
     /// The client's DHCP state, empty for a host never seen asking for an address.
     pub dhcp: &'static str,
     pub sources: BTreeSet<&'static str>,
-    pub last_seen: Instant,
+    pub silence: Duration,
     pub links: Vec<Link>,
 }
 
@@ -1418,18 +1455,22 @@ impl NetworkDevice {
             .map(str::to_string)
             .or_else(|| host.map(Host::display_name))
             .unwrap_or_default();
-        let last_seen = [host.map(Host::last_seen), client.map(|c| c.last_seen)]
-            .into_iter()
-            .flatten()
-            .max()
-            .unwrap_or_else(Instant::now);
+        let now = Instant::now();
+        let silence = [
+            host.map(|h| h.silence(now)),
+            client.map(|c| now.saturating_duration_since(c.last_seen)),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or_default();
         Self {
             ip: host.map(|h| h.ip).or_else(|| client?.address),
             mac: host.and_then(|h| h.mac).or(client.map(|c| c.mac)),
             name,
             dhcp: client.map_or("", |c| c.state),
             sources,
-            last_seen,
+            silence,
             links: host.map(|h| h.links.clone()).unwrap_or_default(),
         }
     }
@@ -1445,14 +1486,14 @@ impl Row for NetworkDevice {
         "Found Via",
         "Last Seen",
     ];
-    fn cells(&self, now: Instant) -> Vec<String> {
+    fn cells(&self, _now: Instant) -> Vec<String> {
         vec![
             opt(&self.ip),
             self.mac.map(|m| hex_colon(&m)).unwrap_or_default(),
             self.name.clone(),
             self.dhcp.to_string(),
             join(&self.sources),
-            ago(now - self.last_seen),
+            ago(self.silence),
         ]
     }
     fn highlight(&self) -> bool {
@@ -1519,5 +1560,80 @@ impl Row for Issue {
     }
     fn highlight(&self) -> bool {
         self.severity == crate::diagnostics::ERROR
+    }
+}
+
+/// How a device differs from the known good state of its network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind {
+    New,
+    Missing,
+    Changed,
+}
+
+impl ChangeKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::New => "New",
+            Self::Missing => "Missing",
+            Self::Changed => "Changed",
+        }
+    }
+}
+
+/// A device that is not as in the known good state of its network.
+#[derive(Debug, Clone)]
+pub struct Change {
+    pub kind: ChangeKind,
+    pub ip: Ipv4Addr,
+    pub name: String,
+    pub mac: Option<[u8; 6]>,
+    pub details: String,
+    pub since: Instant,
+}
+
+impl Change {
+    pub fn new(kind: ChangeKind, host: &Host, details: String) -> Self {
+        Self {
+            kind,
+            ip: host.ip,
+            name: host.display_name(),
+            mac: host.mac,
+            details,
+            since: Instant::now(),
+        }
+    }
+
+    /// The device in a message: its name, if it has one, and address.
+    pub fn subject(&self) -> String {
+        if self.name.is_empty() {
+            self.ip.to_string()
+        } else {
+            format!("{} ({})", self.name, self.ip)
+        }
+    }
+}
+
+impl Row for Change {
+    const COLUMNS: &'static [&'static str] = &[
+        "Change",
+        "IP Address",
+        "Name",
+        "MAC Address",
+        "Details",
+        "Since",
+    ];
+    fn cells(&self, now: Instant) -> Vec<String> {
+        vec![
+            self.kind.label().to_string(),
+            self.ip.to_string(),
+            self.name.clone(),
+            self.mac.map(|m| hex_colon(&m)).unwrap_or_default(),
+            self.details.clone(),
+            format!("{} ago", ago(now - self.since)),
+        ]
+    }
+    fn highlight(&self) -> bool {
+        self.kind == ChangeKind::Missing
     }
 }

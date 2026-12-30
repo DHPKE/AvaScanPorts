@@ -4,6 +4,7 @@ const icon = (d) => `<svg class="symbol" viewBox="0 0 24 24"><path d="${d}"/></s
 
 export const ICONS = {
   overview: icon("M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z"),
+  changes: icon("M4 12a8 8 0 0 1 14-5l2 2M20 4v5h-5M20 12a8 8 0 0 1-14 5l-2-2M4 20v-5h5"),
   hosts: icon("M3 5h18v11H3zM8 20h8M12 16v4"),
   dante: icon("M4 12h2l2-6 4 12 3-9 2 3h3"),
   nmos: icon("M12 3 3 8l9 5 9-5-9-5zM3 13l9 5 9-5"),
@@ -80,6 +81,7 @@ export const sectionOfCheck = (kind) => PROTOCOL_PREFIX + kind.replace(/-client$
 /** Other words the sidebar search finds a section by. */
 const PROTOCOL_KEYWORDS = "Streaming Stream Check Test Image";
 const KEYWORDS = {
+  changes: "known good baseline new missing compare",
   "stream-webrtc": "WHEP",
   "stream-omt": "Open Media Transport vMix",
   "tool-ntp-client": "time clock",
@@ -137,6 +139,7 @@ export const SECTIONS = [
     items: [
       { id: "overview", title: "Overview" },
       { id: "issues", title: "Issues" },
+      { id: "changes", title: "Changes" },
     ],
   },
   {
@@ -236,6 +239,7 @@ export const VENDOR_ICONS = {
 
 /** The counts on the overview: table id, label, and which rows count if not all. */
 export const COUNTS = [
+  { id: "changes", title: "Changes" },
   { id: "hosts", title: "Devices" },
   { id: "services", title: "Open Services" },
   { id: "dante", title: "Dante" },
@@ -278,6 +282,7 @@ const LAYOUTS = {
   mdns: { lead: ["Address", "Host"], groupBy: "Address", groupLabel: "Host" },
   "dhcp-network": { lead: ["IP Address", "Name"] },
   issues: { primary: "Problem" },
+  changes: { primary: "Name" },
   protocols: { primary: "Protocol" },
   events: { primary: "Message" },
   ptp: { primary: "Clock ID" },
@@ -302,7 +307,7 @@ export const isAmountColumn = (column) =>
   /^(Packets|Bytes|Share|Rate|Packets\/s|Avg Size|Stations|Channels|Devices|Senders|Receivers|OSC Methods|Tempo)$/.test(column);
 
 /** Columns whose value says how the row is doing; highlighted rows colour it. */
-export const isStateColumn = (column) => /^(Severity|Status|State|DHCP|Level)$/.test(column);
+export const isStateColumn = (column) => /^(Severity|Status|State|DHCP|Level|Change)$/.test(column);
 
 /**
  * Smallest column widths in pixels by kind of content, first match wins; wider
@@ -316,7 +321,7 @@ const COLUMN_WIDTHS = [
   [/MAC|Chassis|sysObjectID|^Local$|^Remote$/, 160],
   [/IP Address|Address$|DHCP Server|Multicast|^Group$|^Sources?$|^State$/, 140],
   [/^(PID|VLAN|Universe|Domain|Steps|Channels|Share|Level|ESTA|API|Version)$/, 80],
-  [/^(Port|OSC Port|Deck|Number|Length|Transport|OSC Methods|PJLink Class|Last Asked|Priority( \d)?|Native VLAN|QinQ Inner|Packets|Packets\/s|Bytes|Rate|Avg Size|Devices|Senders|Receivers|Stations|Universes|Severity|Status|Class|Protocol|Role|Uptime|Since|Last Seen|Time|Packet Time|Accuracy)$/, 100],
+  [/^(Port|OSC Port|Deck|Number|Length|Transport|OSC Methods|PJLink Class|Last Asked|Priority( \d)?|Native VLAN|QinQ Inner|Packets|Packets\/s|Bytes|Rate|Avg Size|Devices|Senders|Receivers|Stations|Universes|Severity|Status|Change|Class|Protocol|Role|Uptime|Since|Last Seen|Time|Packet Time|Accuracy)$/, 100],
 ];
 const DEFAULT_COLUMN_WIDTH = 140;
 

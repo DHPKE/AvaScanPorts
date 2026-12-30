@@ -3,9 +3,10 @@
 use crate::records::SavedStream;
 use crate::tools::stream::{self, Sample};
 use crate::tools::{Kind, ToolConfig};
+use crate::util;
 use serde::{Deserialize, Serialize};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -32,11 +33,7 @@ struct Entry {
 impl SavedStreams {
     /// Reads the streams saved in `file`, which later changes go to.
     pub fn load(&self, file: PathBuf) -> io::Result<()> {
-        let entries: Vec<Entry> = match std::fs::read(&file) {
-            Ok(text) => serde_json::from_slice(&text)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(e),
-        };
+        let entries: Vec<Entry> = util::read_json(&file)?.unwrap_or_default();
         let streams = entries.into_iter().take(MAX_SAVED);
         let streams = streams.filter_map(|e| SavedStream::new(e.kind, e.address));
         *self.lock() = Store {
@@ -113,19 +110,12 @@ impl Store {
     }
 }
 
-/// Replaces the file as a whole, so a crash never leaves half of it.
-fn write(file: &PathBuf, streams: &[SavedStream]) -> io::Result<()> {
+fn write(file: &Path, streams: &[SavedStream]) -> io::Result<()> {
     let entries = streams.iter().map(|s| Entry {
         kind: s.kind,
         address: s.address.clone(),
     });
-    let text = serde_json::to_vec_pretty(&entries.collect::<Vec<_>>())?;
-    if let Some(folder) = file.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    let new = file.with_extension("new");
-    std::fs::write(&new, text)?;
-    std::fs::rename(new, file)
+    util::write_json(file, &entries.collect::<Vec<_>>())
 }
 
 impl SavedStream {

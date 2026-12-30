@@ -3,13 +3,14 @@
 use crate::analyzer::{PacketDetail, PacketList, Query};
 use crate::dhcp_server::{DhcpConfig, DhcpServer};
 use crate::inventory::{Inventory, State, Table};
+use crate::memory::{KnownGoodInfo, Memory};
 use crate::net::{self, NetInterface};
 use crate::protocols::snmp::MAX_COMMUNITY;
 use crate::tools::ToolConfig;
 use crate::workers::{self, Ctx};
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -48,6 +49,8 @@ pub struct Snapshot {
     pub dhcp: Option<DhcpConfig>,
     /// DHCP servers seen answering, ours included.
     pub dhcp_servers: Vec<Ipv4Addr>,
+    /// The known good state of the network being scanned, if one was saved.
+    pub known_good: Option<KnownGoodInfo>,
     pub tables: Vec<Table>,
 }
 
@@ -93,6 +96,7 @@ impl Engine {
             let mut state = self.inventory.lock();
             state.capture_status = "Starting".into();
             state.log("Info", format!("Scan started on {}", iface.label));
+            self.inventory.memory.scan_started(&mut state, &iface);
         }
         let ctx = Ctx::new(self.inventory.clone(), iface, options);
         let handles = workers::start_all(&ctx);
@@ -113,11 +117,14 @@ impl Engine {
         };
         session.ctx.stop();
         self.inventory.log("Info", "Scan stopped");
+        self.inventory.memory.scan_stopped(&self.inventory.lock());
+        self.inventory.write_memory();
         std::thread::spawn(move || session.handles.into_iter().for_each(|h| drop(h.join())));
     }
 
     /// Clears all results; [`Engine::restore`] brings them back.
     pub fn clear(&self) {
+        self.inventory.memory.start_over();
         let results = self.inventory.lock().clear();
         *lock(&self.cleared) = Some(results);
     }
@@ -129,13 +136,52 @@ impl Engine {
         }
     }
 
-    /// Reads the streams saved in `file` and keeps later changes there.
-    pub fn load_streams(&self, file: PathBuf) {
-        let shown = file.display().to_string();
-        if let Err(e) = self.inventory.saved_streams.load(file) {
-            let problem = format!("Cannot read the saved streams in {shown}: {e}");
-            self.inventory.log("Warning", problem);
+    /// Reads the saved streams and what is remembered of each network from
+    /// `folder`, and keeps later changes there.
+    pub fn load(&self, folder: &Path) {
+        let Inventory {
+            saved_streams,
+            memory,
+            ..
+        } = &*self.inventory;
+        let streams = folder.join("streams.json");
+        let networks = folder.join("networks.json");
+        for (file, result) in [
+            (&streams, saved_streams.load(streams.clone())),
+            (&networks, memory.load(networks.clone())),
+        ] {
+            if let Err(e) = result {
+                let problem = format!("Cannot read {}: {e}", file.display());
+                self.inventory.log("Warning", problem);
+            }
         }
+    }
+
+    /// Saves the devices the scan sees now as the known good state of their
+    /// network; scans list what differs from it from then on.
+    pub fn save_known_good(&self) -> Result<(), String> {
+        self.change_known_good(Memory::save_known_good)
+    }
+
+    /// Stops comparing the network with a known good state.
+    pub fn forget_known_good(&self) -> Result<(), String> {
+        self.change_known_good(|memory, _| memory.forget_known_good())
+    }
+
+    /// Brings back the known good state saved over or forgotten last.
+    pub fn restore_known_good(&self) -> Result<(), String> {
+        self.change_known_good(|memory, _| memory.restore_known_good())
+    }
+
+    fn change_known_good(
+        &self,
+        change: impl FnOnce(&Memory, &State) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let memory = &self.inventory.memory;
+        let mut state = self.inventory.lock();
+        let result = change(memory, &state);
+        memory.compare(&mut state);
+        result
     }
 
     /// Saves the stream a check is set to; scans check it from then on.
@@ -172,6 +218,7 @@ impl Engine {
             capture_status,
             dhcp,
             dhcp_servers: self.inventory.dhcp_servers(),
+            known_good: self.inventory.memory.known_good(),
             tables,
         }
     }
@@ -248,6 +295,10 @@ fn follow_address(session: &Mutex<Option<Session>>, mut ctx: Ctx) {
             format!("Address changed, scan continues on {}", iface.label),
         );
         ctx = Ctx::new(ctx.inventory.clone(), iface, ctx.options.clone());
+        let mut state = ctx.inventory.lock();
+        ctx.inventory.memory.scan_stopped(&state);
+        ctx.inventory.memory.scan_started(&mut state, &ctx.iface);
+        drop(state);
         session.handles = workers::start_all(&ctx);
         session.ctx = ctx.clone();
     }

@@ -29,6 +29,10 @@ const ui = {
   navSearch: $("nav-search"),
   navToggle: $("nav-toggle"),
   view: $("view"),
+  knownGood: $("known-good"),
+  knownGoodText: $("known-good-text"),
+  knownGoodSave: $("known-good-save"),
+  knownGoodForget: $("known-good-forget"),
   pages: $("pages"),
   title: $("view-title"),
   subtitle: $("view-subtitle"),
@@ -239,6 +243,7 @@ function render() {
   updateStatus();
   updateDhcp();
   renderPageSwitch();
+  renderKnownGood();
   const kind = currentTool();
   if (kind) renderToolPage(kind);
   else if (state.section === "dhcp-server") renderDhcpPage();
@@ -265,6 +270,34 @@ function renderPageSwitch() {
     return `<button data-key="${id}" data-page="${id}" aria-pressed="${id === shown}">${title}${on ? ` <span class="dot ok" role="img" aria-label="running"></span>` : ""}</button>`;
   };
   patch(ui.pages, pages.map(button).join(""));
+}
+
+/** Above the changes: what the network is compared with. */
+function renderKnownGood() {
+  const { knownGood, scanning } = state.snapshot;
+  ui.knownGood.hidden = state.section !== "changes";
+  ui.knownGoodText.textContent = knownGood
+    ? `${knownGood.network} compared with ${count(knownGood.devices, "device")} saved ${new Date(knownGood.saved * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`
+    : "No known good state saved for this network";
+  ui.knownGoodSave.textContent = knownGood ? "Save Again" : "Save as Known Good";
+  ui.knownGoodSave.disabled = !scanning;
+  ui.knownGoodForget.disabled = !scanning;
+  ui.knownGoodForget.hidden = !knownGood;
+}
+
+/** Saves or forgets the known good state, which can be undone. */
+async function changeKnownGood(command, message) {
+  if (!(await attempt(() => invoke(command)))) return;
+  await refresh();
+  showUndo(message, "restore_known_good");
+}
+ui.knownGoodSave.addEventListener("click", () => changeKnownGood("save_known_good", "Saved as known good"));
+ui.knownGoodForget.addEventListener("click", () => changeKnownGood("forget_known_good", "Known good state forgotten"));
+
+/** What the empty page of changes says. */
+function changesHint() {
+  if (state.snapshot.knownGood) return "Every device is as it was when the known good state was saved.";
+  return "When everything on the network works, save it as known good. Scans then list the devices that are new, missing or changed.";
 }
 
 function selectPage(page) {
@@ -332,7 +365,7 @@ function renderTablePage(table) {
   setTitle(title, describeRows(table, rows));
   if (!table.rows.length) {
     const pages = pagesOf(table.id).map(({ id }) => id);
-    const hint = HINTS[table.id] ?? (pages.length ? STREAMS_HINT : scanHint());
+    const hint = table.id === "changes" ? changesHint() : HINTS[table.id] ?? (pages.length ? STREAMS_HINT : scanHint());
     return patch(ui.view, emptyState(`No ${table.title}`, hint, emptyStreamActions(pages)));
   }
   if (!rows.length) {
@@ -590,11 +623,7 @@ $("clear").addEventListener("click", async () => {
   state.selected = null;
   state.inspecting = false;
   await refresh();
-  const undo = async () => {
-    await attempt(() => invoke("restore_results"));
-    await refresh();
-  };
-  showToast("Results cleared", { kind: "note", action: { label: "Undo", run: undo }, ms: UNDO_MS });
+  showUndo("Results cleared", "restore_results");
 });
 
 ui.export.addEventListener("click", () => {
@@ -687,6 +716,15 @@ function showToast(message, { kind = "error", action, ms = TOAST_MS } = {}) {
   ui.toast.hidden = false;
   clearTimeout(showToast.timer);
   showToast.timer = setTimeout(() => (ui.toast.hidden = true), ms);
+}
+
+/** Shows a message with an Undo button that runs `command`. */
+function showUndo(message, command) {
+  const run = async () => {
+    await attempt(() => invoke(command));
+    await refresh();
+  };
+  showToast(message, { kind: "note", action: { label: "Undo", run }, ms: UNDO_MS });
 }
 
 // ---------- Polling ----------

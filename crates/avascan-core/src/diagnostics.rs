@@ -4,7 +4,7 @@
 use crate::inventory::State;
 use crate::limits::{Capped, CappedSet, MAX_RECORDS};
 use crate::protocols::ptp::Version;
-use crate::records::{Issue, Meter};
+use crate::records::{ChangeKind, Issue, Meter};
 use crate::util::{ago, hex_colon, join};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::Ipv4Addr;
@@ -134,6 +134,7 @@ pub fn advice(problem: &str) -> &'static str {
         "Multicast address collision" => "Give one of the streams another multicast address",
         "Several senders on one stream" => "Give each sender its own multicast address",
         "Packet capture unavailable" => "Install Npcap on Windows, or run AvaScan with the rights to capture packets",
+        "Device missing" => "Check its power, cable and switch port; if it was removed on purpose, save the known good state again",
         "Table full" => "Clear the results, or scan a smaller network",
         _ => "",
     }
@@ -143,6 +144,7 @@ pub fn advice(problem: &str) -> &'static str {
 pub fn update(state: &mut State) {
     let now = Instant::now();
     let findings = [
+        missing_devices,
         address_conflicts,
         dhcp,
         link_local_hosts,
@@ -185,6 +187,17 @@ pub fn update(state: &mut State) {
 
 fn recent(at: Instant, now: Instant) -> bool {
     now - at < RECENT
+}
+
+fn missing_devices(s: &State, _now: Instant) -> Vec<Finding> {
+    s.changes
+        .values()
+        .filter(|change| change.kind == ChangeKind::Missing)
+        .map(|change| {
+            let known = "It was there when the known good state was saved".to_string();
+            (WARNING, "Device missing", change.subject(), known)
+        })
+        .collect()
 }
 
 fn address_conflicts(s: &State, now: Instant) -> Vec<Finding> {
@@ -256,7 +269,7 @@ fn dhcp(s: &State, now: Instant) -> Vec<Finding> {
 fn link_local_hosts(s: &State, now: Instant) -> Vec<Finding> {
     s.hosts
         .values()
-        .filter(|h| h.ip.is_link_local() && recent(h.last_seen(), now))
+        .filter(|h| h.ip.is_link_local() && h.silence(now) < RECENT)
         .map(|h| {
             (
                 WARNING,

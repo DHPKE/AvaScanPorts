@@ -105,12 +105,21 @@ pub fn start_all(ctx: &Ctx) -> Vec<JoinHandle<()>> {
     handles.into_iter().flatten().collect()
 }
 
-/// Closes the rate windows once per second.
+/// Once per second, closes the rate windows, looks for problems and compares
+/// the network with its known good state.
 fn ticker(ctx: Ctx) {
     let mut last = Instant::now();
     while ctx.sleep(Duration::from_secs(1)) {
         let now = Instant::now();
-        ctx.inventory.lock().tick((now - last).as_secs_f64());
+        let is_due = {
+            let mut state = ctx.inventory.lock();
+            ctx.inventory.memory.compare(&mut state);
+            state.tick((now - last).as_secs_f64());
+            ctx.inventory.memory.note_if_due(&state)
+        };
+        if is_due {
+            ctx.inventory.write_memory();
+        }
         last = now;
     }
 }
