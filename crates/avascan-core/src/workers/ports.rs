@@ -77,21 +77,30 @@ const RESCAN_AFTER: Duration = Duration::from_secs(300);
 pub fn run(ctx: Ctx) {
     let mut scanned: HashMap<Ipv4Addr, Instant> = HashMap::new();
     loop {
-        let due: Vec<Ipv4Addr> = ctx
+        let neighbors: Vec<(Ipv4Addr, bool)> = ctx
             .inventory
             .lock()
             .hosts
-            .keys()
-            .filter(|ip| ctx.iface.is_neighbor(**ip))
-            .filter(|ip| scanned.get(ip).is_none_or(|t| t.elapsed() > RESCAN_AFTER))
-            .copied()
+            .values()
+            .filter(|h| ctx.iface.is_neighbor(h.ip))
+            .map(|h| (h.ip, h.names.best().is_none()))
             .collect();
+        let (due, waiting): (Vec<_>, Vec<_>) = neighbors
+            .into_iter()
+            .partition(|(ip, _)| scanned.get(ip).is_none_or(|t| t.elapsed() > RESCAN_AFTER));
         let jobs: Vec<(Ipv4Addr, u16, &'static str)> = due
             .iter()
-            .flat_map(|ip| PORTS.iter().map(move |&(port, name)| (*ip, port, name)))
+            .flat_map(|&(ip, _)| PORTS.iter().map(move |&(port, name)| (ip, port, name)))
+            // Phones sleep most of the time, so those without a name are tried every round.
+            .chain(
+                waiting
+                    .iter()
+                    .filter(|(_, nameless)| *nameless)
+                    .map(|&(ip, _)| (ip, APPLE_MOBILE, service_name(APPLE_MOBILE))),
+            )
             .collect();
         scan(&ctx, &jobs);
-        scanned.extend(due.into_iter().map(|ip| (ip, Instant::now())));
+        scanned.extend(due.into_iter().map(|(ip, _)| (ip, Instant::now())));
         if !ctx.sleep(ROUND_INTERVAL) {
             return;
         }
@@ -242,7 +251,7 @@ fn http_probe(stream: TcpStream, ip: Ipv4Addr, port: u16) -> Option<Answer> {
     })
 }
 
-/// Reads the certificate and, if the device speaks a TLS we do, the start page.
+/// Reads the certificate and, unless the device's encryption is too old, the start page.
 fn https_probe(stream: TcpStream, ip: Ipv4Addr, port: u16) -> Option<Answer> {
     let start = Url::parse(&format!("https://{ip}:{port}/")).ok()?;
     let first = tls::handshake(stream);
@@ -256,21 +265,31 @@ fn https_probe(stream: TcpStream, ip: Ipv4Addr, port: u16) -> Option<Answer> {
         .stream
         .and_then(|stream| start_page(stream, start, secure).ok())
         .map(|(_, response)| http_answer(&response));
+    let certificate = first
+        .certificate
+        .or_else(|| tls::old_certificate(connect(ip, port).ok()?));
     Some(with_certificate(
         page.unwrap_or_default(),
-        first.certificate.as_deref(),
+        certificate.as_deref(),
     ))
 }
 
 /// Asks a Windows remote desktop for TLS, whose certificate names the computer.
-fn rdp_probe(mut stream: TcpStream) -> io::Result<Answer> {
+fn rdp_probe(stream: TcpStream, ip: Ipv4Addr, port: u16) -> io::Result<Answer> {
+    let certificate = match tls::handshake(ask_rdp_for_tls(stream)?).certificate {
+        Some(certificate) => Some(certificate),
+        None => tls::old_certificate(ask_rdp_for_tls(connect(ip, port)?)?),
+    };
+    Ok(with_certificate(Answer::default(), certificate.as_deref()))
+}
+
+fn ask_rdp_for_tls(mut stream: TcpStream) -> io::Result<TcpStream> {
     /// An X.224 connection request that offers TLS and CredSSP (MS-RDPBCGR 2.2.1.1).
     const REQUEST: [u8; 19] = [3, 0, 0, 19, 14, 0xe0, 0, 0, 0, 0, 0, 1, 0, 8, 0, 3, 0, 0, 0];
     stream.write_all(&REQUEST)?;
     // The confirmation has the same length.
     stream.read_exact(&mut [0; REQUEST.len()])?;
-    let certificate = tls::handshake(stream).certificate;
-    Ok(with_certificate(Answer::default(), certificate.as_deref()))
+    Ok(stream)
 }
 
 /// Adds the name in a certificate to an answer.
@@ -303,7 +322,7 @@ fn probe(ip: Ipv4Addr, port: u16, name: &str) -> Option<Answer> {
     let answer = match name {
         "HTTP" => http_probe(stream, ip, port),
         "HTTPS" => https_probe(stream, ip, port),
-        "RDP" => rdp_probe(stream).ok(),
+        "RDP" => rdp_probe(stream, ip, port).ok(),
         "RTSP" => {
             let request = "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nUser-Agent: AvaScan\r\n\r\n";
             stream

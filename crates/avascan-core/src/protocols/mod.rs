@@ -33,4 +33,5 @@ pub mod srt;
 pub mod ssdp;
 pub mod stp;
 pub mod stun;
+pub mod tls;
 pub mod vendor;
