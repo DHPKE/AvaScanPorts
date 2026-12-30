@@ -2,17 +2,20 @@
 //! sign their own certificates, so any certificate is taken: nothing secret
 //! may be sent over these connections.
 
+use crate::protocols::tls;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{ring, CryptoProvider};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
-use std::io;
+use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Longest a handshake may take, however slowly the device trickles bytes.
 const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(4);
+/// Most that is read to get to a certificate.
+const MAX_HANDSHAKE: usize = 64 * 1024;
 
 /// Our TLS runs on ring, whose build needs nothing but a C compiler on every
 /// target; the replacement rustls suggests adds post-quantum key exchange only.
@@ -41,6 +44,23 @@ pub fn handshake(tcp: TcpStream) -> Handshake {
         stream,
         certificate: verifier.certificate.get().cloned(),
     }
+}
+
+/// Reads the certificate, in DER, of a device whose encryption is too old for
+/// [`handshake`], without completing the connection.
+pub fn old_certificate(mut tcp: TcpStream) -> Option<Vec<u8>> {
+    tcp.write_all(&tls::client_hello(rand::random())).ok()?;
+    let deadline = Instant::now() + HANDSHAKE_DEADLINE;
+    let mut received = Vec::new();
+    let mut chunk = [0; 2048];
+    while received.len() < MAX_HANDSHAKE && Instant::now() < deadline {
+        let len = tcp.read(&mut chunk).ok().filter(|len| *len > 0)?;
+        received.extend_from_slice(&chunk[..len]);
+        if let Some(certificate) = tls::certificate(&received) {
+            return Some(certificate);
+        }
+    }
+    None
 }
 
 fn connect(
