@@ -511,13 +511,9 @@ pub(super) fn is_timeout(error: &io::Error) -> bool {
 }
 
 /// An HTTP client that also speaks HTTPS, for the protocols built on them.
-///
-/// Its TLS runs on ring, whose build needs nothing but a C compiler on every
-/// target; the replacement rustls suggests adds post-quantum key exchange only.
-#[allow(deprecated)]
 fn http_agent() -> ureq::Agent {
     let tls = TlsConfig::builder()
-        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()));
+        .unversioned_rustls_crypto_provider(Arc::new(crate::tls::crypto_provider()));
     ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
         .proxy(None)

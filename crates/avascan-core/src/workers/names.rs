@@ -1,10 +1,10 @@
 //! Finds out what devices are called: from the DNS server, and by asking the
-//! devices themselves over NetBIOS, mDNS, LLMNR and UPnP.
+//! devices themselves over NetBIOS, mDNS, LLMNR, UPnP and ONVIF.
 
 use super::{hosts, Ctx};
 use crate::names::NameSource;
 use crate::net::{self, DeviceHttp, NetInterface};
-use crate::protocols::{dns, netbios, ssdp};
+use crate::protocols::{dns, netbios, onvif, ssdp};
 use crate::records::Host;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
@@ -186,6 +186,32 @@ pub fn search_upnp(ctx: Ctx) {
                 state.name_host(ip, NameSource::Upnp, &name);
             }
         }
+        if !ctx.sleep(SEARCH_INTERVAL) {
+            return;
+        }
+    }
+}
+
+/// Searches for ONVIF cameras and reads their names from their answers.
+pub fn search_onvif(ctx: Ctx) {
+    let Some(socket) = open_socket(&ctx, "ONVIF search") else {
+        return;
+    };
+    loop {
+        let search = onvif::search(rand::random());
+        let _ = socket.send_to(search.as_bytes(), (onvif::GROUP, onvif::PORT));
+        receive(&ctx, &socket, |from, packet| {
+            let ip = *from.ip();
+            if !ctx.iface.is_neighbor(ip) {
+                return;
+            }
+            let answer = String::from_utf8_lossy(packet);
+            let mut state = ctx.inventory.lock();
+            // The last name that is any use stays.
+            for name in onvif::names(&answer) {
+                state.name_host(ip, NameSource::Onvif, &name);
+            }
+        });
         if !ctx.sleep(SEARCH_INTERVAL) {
             return;
         }

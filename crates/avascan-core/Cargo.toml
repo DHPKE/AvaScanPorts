@@ -30,6 +30,7 @@ str0m = { version = "0.26", default-features = false, features = ["rust-crypto"]
 socket2 = { version = "0.6", features = ["all"] }
 ureq = { version = "3", default-features = false, features = ["json", "rustls-no-provider", "rustls-webpki-roots"] }
 url = "2"
+x509-cert = "0.3"
 tiny_http = "0.12"
 tungstenite = "0.30"
 async-opcua = { version = "0.20", features = ["server", "client"] }

@@ -4,12 +4,13 @@
 use crate::records::Host;
 use crate::util::hex_colon;
 use std::collections::BTreeMap;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 
 /// Where a name came from, best first: names of the device itself, then
-/// labels people gave it, then names of what runs on it.
+/// labels people gave it, then names of what runs on it, then what it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum NameSource {
+    ThisComputer,
     Lldp,
     Dns,
     Snmp,
@@ -23,17 +24,21 @@ pub enum NameSource {
     Sdvoe,
     PjLink,
     Upnp,
+    Onvif,
     Bonjour,
     ArtNet,
     Ndi,
     Omt,
     Sacn,
     WebPage,
+    Certificate,
+    Model,
 }
 
 impl NameSource {
     pub fn label(self) -> &'static str {
         match self {
+            Self::ThisComputer => "This computer",
             Self::Lldp => "LLDP",
             Self::Dns => "DNS",
             Self::Snmp => "SNMP",
@@ -47,12 +52,15 @@ impl NameSource {
             Self::Sdvoe => "SDVoE",
             Self::PjLink => "PJLink",
             Self::Upnp => "UPnP",
+            Self::Onvif => "ONVIF",
             Self::Bonjour => "Bonjour",
             Self::ArtNet => "Art-Net",
             Self::Ndi => "NDI",
             Self::Omt => "OMT",
             Self::Sacn => "sACN",
             Self::WebPage => "Web page",
+            Self::Certificate => "Certificate",
+            Self::Model => "Model",
         }
     }
 
@@ -61,7 +69,14 @@ impl NameSource {
     fn is_shared(self) -> bool {
         matches!(
             self,
-            Self::Bonjour | Self::ArtNet | Self::Ndi | Self::Omt | Self::Sacn | Self::WebPage
+            Self::Bonjour
+                | Self::ArtNet
+                | Self::Ndi
+                | Self::Omt
+                | Self::Sacn
+                | Self::WebPage
+                | Self::Certificate
+                | Self::Model
         )
     }
 }
@@ -150,7 +165,7 @@ fn manufacturer(mac: [u8; 6]) -> Option<&'static str> {
 }
 
 /// A company name without what follows the name itself: `Apple, Inc.` is `Apple`.
-fn without_legal_form(company: &str) -> &str {
+pub fn without_legal_form(company: &str) -> &str {
     const LEGAL_FORMS: &[&str] = &[
         "inc",
         "corp",
@@ -195,9 +210,9 @@ fn tidy(name: &str) -> String {
     crate::limits::text(name.strip_suffix(".local").unwrap_or(name))
 }
 
-/// Whether `name` says anything about the device: placeholders, serial
-/// numbers and names made from the address do not.
-fn identifies(name: &str, ip: Ipv4Addr) -> bool {
+/// Whether `name` stands for no name at all. An address does too: devices
+/// come with certificates for the one they had in the factory.
+pub fn is_placeholder(name: &str) -> bool {
     const PLACEHOLDERS: &[&str] = &[
         "localhost",
         "localhost.localdomain",
@@ -206,16 +221,23 @@ fn identifies(name: &str, ip: Ipv4Addr) -> bool {
         "unknown",
         "default",
     ];
+    name.is_empty()
+        || name.parse::<IpAddr>().is_ok()
+        || PLACEHOLDERS.contains(&name.to_ascii_lowercase().as_str())
+}
+
+/// Whether `name` says anything about the device: placeholders, serial
+/// numbers and names made from the address do not.
+fn identifies(name: &str, ip: Ipv4Addr) -> bool {
     /// Shortest run of hex digits taken for a MAC address or UUID.
     const SERIAL_DIGITS: usize = 12;
     let address = ip.to_string();
     let digits: String = name.chars().filter(|c| !"-:_ ".contains(*c)).collect();
     let is_serial = digits.len() >= SERIAL_DIGITS && digits.chars().all(|c| c.is_ascii_hexdigit());
-    !name.is_empty()
+    !is_placeholder(name)
         && !is_serial
         && !name.contains(&address)
         && !name.contains(&address.replace('.', "-"))
-        && !PLACEHOLDERS.contains(&name.to_ascii_lowercase().as_str())
 }
 
 #[cfg(test)]
@@ -259,6 +281,7 @@ mod tests {
         for name in [
             "",
             "10.0.0.5",
+            "0.0.0.0",
             "host-10-0-0-5.lan",
             "localhost",
             "(none)",

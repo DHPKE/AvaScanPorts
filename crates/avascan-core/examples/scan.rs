@@ -1,6 +1,6 @@
 //! Headless scan for development: `cargo run --example scan -- [interface] [seconds] [device]`
-//! prints the row count of every table and the activity log, and the packets
-//! recorded for the device at the IPv4 address `device`, if one is given.
+//! prints the row count of every table, the devices, the activity log, and the
+//! packets recorded for the device at the IPv4 address `device`, if one is given.
 
 use avascan_core::{Engine, ScanOptions};
 use std::time::Duration;
@@ -30,6 +30,11 @@ fn main() {
     println!("capture: {}", snapshot.capture_status);
     for table in &snapshot.tables {
         println!("{:<16} {:>5} rows", table.title, table.rows.len());
+    }
+    if let Some(hosts) = snapshot.tables.iter().find(|t| t.id == "hosts") {
+        for row in &hosts.rows {
+            println!("  {}", row.cells.join(" | "));
+        }
     }
     if let Some(events) = snapshot.tables.iter().find(|t| t.id == "events") {
         for row in events.rows.iter().rev() {
