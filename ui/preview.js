@@ -211,7 +211,7 @@ const SNAPSHOT = {
       [["1883", "TCP", "MQTT", "AvaScan: MQTT Broker", "All addresses", "812"]],
       [["5353", "UDP", "mDNS", "avahi-daemon", "All addresses", ""]],
       [["8090", "TCP", "", "AvaScan", "This computer only", "812"]],
-      [["9090", "TCP", "HTTP", "enzo-webui", "All addresses", ""]],
+      [["9090", "TCP", "HTTP", "cockpit", "All addresses", ""]],
     ]),
     t("connections", "Connections", ["Protocol", "Local", "Remote", "State", "PID"], [
       [["TCP", "192.168.10.21:52144", "192.168.10.61:80", "ESTABLISHED", "4120"]],

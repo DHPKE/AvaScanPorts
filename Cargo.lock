@@ -324,6 +324,7 @@ dependencies = [
  "dns-lookup",
  "hmac",
  "jpeg-encoder",
+ "libc",
  "libloading 0.9.1",
  "log",
  "md-5",
