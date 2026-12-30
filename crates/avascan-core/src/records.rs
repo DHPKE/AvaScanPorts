@@ -283,8 +283,33 @@ impl Row for LiveStream {
     }
 }
 
-/// A server that answered in a streaming protocol. It does not tell which
-/// streams it has.
+/// A stream found on a streaming server.
+#[derive(Debug, Clone)]
+pub struct FoundStream {
+    pub protocol: &'static str,
+    pub server: SocketAddrV4,
+    pub address: String,
+    pub sample: Sample,
+    pub last_seen: Instant,
+}
+
+impl Row for FoundStream {
+    const COLUMNS: &'static [&'static str] = STREAM_COLUMNS;
+    fn cells(&self, now: Instant) -> Vec<String> {
+        vec![
+            self.protocol.to_string(),
+            "Found".into(),
+            self.server.to_string(),
+            String::new(),
+            self.address.clone(),
+            self.sample.tracks.clone(),
+            self.sample.bits_per_sec.map(bitrate).unwrap_or_default(),
+            ago(now - self.last_seen),
+        ]
+    }
+}
+
+/// A server that answered in a streaming protocol, but whose streams were not found.
 #[derive(Debug, Clone)]
 pub struct StreamServer<'a> {
     pub protocol: &'static str,

@@ -527,7 +527,7 @@ button, input, select { font: inherit; color: inherit; }
 .field-pair { display: flex; align-items: center; gap: 8px; }
 .text-field.wide { width: 100%; }
 .text-field.narrow { width: 80px; }
-.text-field.address { width: min(420px, 100%); }
+.text-field.address { width: 420px; min-width: 0; }
 .text-field:disabled { opacity: 0.5; }
 .text-field.app-choice { flex: none; width: 180px; }
 select.text-field option { background: var(--bg-elevated); }
@@ -625,7 +625,7 @@ select.action-button option { background: var(--bg-elevated); color: var(--label
 
 .tool { display: flex; flex-direction: column; height: 100%; padding: 16px 20px; gap: 10px; }
 .tool-bar, .log-bar, .send-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.tool-bar label { display: flex; align-items: center; gap: 6px; color: var(--label-secondary); }
+.tool-bar label { display: flex; max-width: 100%; align-items: center; gap: 6px; color: var(--label-secondary); }
 .tool-hint { margin: 0; }
 .tool-section { display: flex; align-items: baseline; gap: 8px; margin-top: 10px; padding-top: 12px; border-top: 1px solid var(--separator); }
 .tool-section h2 { margin: 0; font-size: 13px; font-weight: 600; }

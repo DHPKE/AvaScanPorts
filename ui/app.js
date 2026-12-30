@@ -420,9 +420,24 @@ function closeInspector() {
   ui.view.querySelector(".table")?.focus({ preventScroll: true });
 }
 
+/** Opens the preview window for a stream or NDI source. */
+const preview = ({ title, ...stream }) => openPreview({ port: 0, ...stream }, title);
+
 /** Opens the packet analyzer for a device. */
 async function analyze(device) {
   if (await attempt(() => openAnalyzer(device))) selectSection(ANALYZER);
+}
+
+/** Opens the packets of a device, the check of a stream, or the preview of an NDI source. Returns false for other rows. */
+function openRow(table, row) {
+  const device = DEVICE_TABLES.includes(table.id) && deviceOf(table, row);
+  const stream = streamOf(table, row);
+  const source = previewOf(table, row);
+  if (device) analyze(device);
+  else if (stream) attempt(() => checkStream(stream));
+  else if (source) preview(source);
+  else return false;
+  return true;
 }
 
 function toggleRowGroup(key, open = !state.openGroups.has(key)) {
@@ -446,9 +461,8 @@ ui.view.addEventListener("click", (e) => {
   const line = key && currentLines(table).lines.find((l) => l.key === key);
   if (!line) return;
   if (!line.row) toggleRowGroup(key);
-  // A click shows a row's details; a double click on a device opens its packets.
-  const device = e.detail === 2 && line.row && DEVICE_TABLES.includes(table.id) && deviceOf(table, line.row);
-  if (device) return analyze(device);
+  // A click shows a row's details; a double click goes on from there.
+  if (e.detail === 2 && line.row && openRow(table, line.row)) return;
   if (!window.getSelection().toString()) selectLine(table, line, { inspect: true });
 });
 
@@ -524,8 +538,7 @@ ui.inspectorBody.addEventListener("click", (e) => {
     copyText(rowText(table, state.selected.row));
     showToast("Copied", { kind: "note" });
   } else if (action === "preview") {
-    const { title, ...stream } = previewOf(table, state.selected.row);
-    openPreview({ port: 0, ...stream }, title);
+    preview(previewOf(table, state.selected.row));
   } else if (action === "check-stream") {
     const stream = streamOf(table, state.selected.row);
     attempt(() => checkStream(stream));

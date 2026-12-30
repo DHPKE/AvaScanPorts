@@ -46,9 +46,11 @@ pub struct State {
     pub media_streams: BTreeMap<(Ipv4Addr, u16), MediaStream>,
     pub sdvoe: BTreeMap<String, SdvoeDevice>,
     pub live_streams: BTreeMap<live::Ends, LiveStream>,
+    /// Streams found on servers, by protocol, server and address.
+    pub found_streams: BTreeMap<(&'static str, SocketAddrV4, String), FoundStream>,
     /// The separate UDP flows that carry the media of some live streams.
     pub live_media: BTreeMap<live::Ends, live::Ends>,
-    /// Protocol, server and client of the checks of saved streams, whose own
+    /// Protocol, server and client of the checks of known streams, whose own
     /// traffic is not worth listing.
     pub own_checks: BTreeSet<(&'static str, Ipv4Addr, Ipv4Addr)>,
     pub ptp: BTreeMap<(Version, u8, String), PtpClock>,
@@ -401,8 +403,8 @@ impl State {
         self.replace(State::default())
     }
 
-    /// The streams of some protocols: those saved, the servers found, and
-    /// the streams in captured traffic.
+    /// The streams of some protocols: those saved, those found on servers, the
+    /// servers whose streams are unknown, and the streams in captured traffic.
     fn stream_table(
         &self,
         id: &'static str,
@@ -411,14 +413,28 @@ impl State {
         has: impl Fn(&str) -> bool,
     ) -> Table {
         let now = Instant::now();
+        let is_saved = |found: &FoundStream| {
+            let mut saved = saved.iter();
+            saved.any(|s| s.protocol == found.protocol && s.address == found.address)
+        };
+        let has_found = |protocol: &str, service: &Service| {
+            let server = SocketAddrV4::new(service.ip, service.port);
+            let mut found = self.found_streams.values();
+            found.any(|s| s.protocol == protocol && s.server == server)
+        };
+        let found = self
+            .found_streams
+            .iter()
+            .filter(|(_, stream)| has(stream.protocol) && !is_saved(stream));
         let listed = saved.iter().filter(|s| has(s.protocol));
         let listed = listed.map(|s| ((s.protocol, &s.address), s));
         let servers: Vec<_> = self
             .services
             .values()
             .flat_map(|service| {
-                let protocols = service.streams.iter().filter(|protocol| has(protocol));
-                protocols.map(move |protocol| StreamServer { protocol, service })
+                let protocols = service.streams.iter();
+                let unknown = protocols.filter(|p| has(p) && !has_found(p, service));
+                unknown.map(move |protocol| StreamServer { protocol, service })
             })
             .collect();
         let servers = servers
@@ -430,6 +446,7 @@ impl State {
             .filter(|(_, stream)| has(stream.protocol));
 
         let mut table = Table::new(id, title, listed, now);
+        table.rows.extend(Table::new(id, title, found, now).rows);
         table.rows.extend(Table::new(id, title, servers, now).rows);
         table.rows.extend(Table::new(id, title, traffic, now).rows);
         table
@@ -783,21 +800,50 @@ mod tests {
         let mut s = State::default();
         s.host_mac(OLD, MAC, "ARP");
         s.dhcp.insert(MAC, dhcp_client(MAC, None, "Leased"));
-        s.services.insert(
-            (OLD, 80),
-            Service {
-                ip: OLD,
-                device: String::new(),
-                port: 80,
-                name: "HTTP",
-                detail: String::new(),
-                streams: Vec::new(),
-                last_seen: Instant::now(),
-            },
-        );
+        s.services.insert((OLD, 80), web_server(Vec::new()));
         s.tick(1.0);
         assert_eq!(s.hosts[&OLD].names.describe(), "dev (DHCP)");
         assert_eq!(s.services[&(OLD, 80)].device, "dev");
+    }
+
+    #[test]
+    fn lists_a_server_until_its_streams_are_found() {
+        let mut s = State::default();
+        s.services
+            .insert((OLD, 80), web_server(vec![live::HLS, live::WEBRTC]));
+        let listed = |s: &State| -> Vec<(String, String)> {
+            let table = s.stream_table("live-streams", "", &[], |_| true);
+            let rows = table.rows.into_iter();
+            rows.map(|row| (row.cells[0].clone(), row.cells[4].clone()))
+                .collect()
+        };
+        let unknown = |protocol: &str| (protocol.to_string(), String::new());
+        assert_eq!(listed(&s), [unknown("HLS"), unknown("WebRTC")]);
+
+        let server = SocketAddrV4::new(OLD, 80);
+        let address = format!("http://{server}/live/encoder/index.m3u8");
+        let stream = FoundStream {
+            protocol: live::HLS,
+            server,
+            address: address.clone(),
+            sample: Default::default(),
+            last_seen: Instant::now(),
+        };
+        s.found_streams
+            .insert((live::HLS, server, address.clone()), stream);
+        assert_eq!(listed(&s), [("HLS".into(), address), unknown("WebRTC")]);
+    }
+
+    fn web_server(streams: Vec<&'static str>) -> Service {
+        Service {
+            ip: OLD,
+            device: String::new(),
+            port: 80,
+            name: "HTTP",
+            detail: String::new(),
+            streams,
+            last_seen: Instant::now(),
+        }
     }
 
     fn dhcp_client(mac: [u8; 6], address: Option<Ipv4Addr>, state: &'static str) -> DhcpClient {

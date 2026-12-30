@@ -15,6 +15,7 @@ pub mod probes;
 pub mod saved_streams;
 pub mod sdvoe;
 pub mod snmp;
+pub mod stream_search;
 
 use crate::inventory::Inventory;
 use crate::net::NetInterface;
@@ -99,6 +100,7 @@ pub fn start_all(ctx: &Ctx) -> Vec<JoinHandle<()>> {
         handles.push(ctx.spawn("pjlink", pjlink::run));
         handles.push(ctx.spawn("nmos-senders", nmos::watch_senders));
         handles.push(ctx.spawn("streams", saved_streams::run));
+        handles.push(ctx.spawn("stream-search", stream_search::run));
     }
     handles.into_iter().flatten().collect()
 }

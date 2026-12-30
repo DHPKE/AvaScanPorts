@@ -22,6 +22,7 @@ const STREAMS = [
   [["RTSP", "Online", "192.168.10.60:554", "", "rtsp://192.168.10.60/stream2", "H264 video", "4.02 Mb/s", "12s"]],
   [["SRT", "Offline", "192.168.10.70:8890", "", "srt://192.168.10.70:8890?streamid=read:backup", "Rejected: stream not found", "", ""]],
   [["RTMP", "Server", "192.168.10.70:1935", "", "", "", "", "1m"]],
+  [["HLS", "Found", "192.168.10.70:8080", "", "http://192.168.10.70:8080/live/encoder/index.m3u8", "1920x1080 · avc1.4d402a,mp4a.40.2", "", "1m"]],
   [["RTSP", "In traffic", "192.168.10.60:554", "192.168.10.21:51512", "rtsp://192.168.10.60/stream1", "H264 video, AAC/48000/2 audio", "8.12 Mb/s", "0s"]],
   [["RTMP", "In traffic", "192.168.10.70:1935", "192.168.10.91:50210", "rtmp://192.168.10.70/live", "Publishing", "6.03 Mb/s", "0s"]],
   [["HLS", "In traffic", "192.168.10.70:8080", "192.168.10.33", "http://192.168.10.70:8080/show/index.m3u8", "", "4.40 Mb/s", "2s"]],

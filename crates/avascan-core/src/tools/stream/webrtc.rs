@@ -3,7 +3,7 @@
 //! encrypted for a browser and is not received: for a preview, the browser's
 //! own offer goes to the server, and the media straight to the browser.
 
-use super::{failed, http_agent, is_timeout, Address, Monitor, POLL};
+use super::{failed, http_agent_following, is_timeout, Address, Monitor, POLL};
 use crate::protocols::{sdp, stun};
 use crate::tools::preview::Screen;
 use crate::tools::Runner;
@@ -28,6 +28,13 @@ pub fn check(address: &Address, monitor: &mut Monitor) -> io::Result<()> {
     let result = check_paths(&offer, &sdp, monitor);
     session.close();
     result
+}
+
+/// The tracks the server offers at an address, without trying its media paths.
+pub fn look(address: &Address) -> io::Result<String> {
+    let (session, sdp) = Session::open(address, &Offer::new().sdp())?;
+    session.close();
+    Ok(sdp::describe(&sdp::accepted(&sdp)))
 }
 
 /// Passes the browser's `offer` on, and keeps the session until stopped.
@@ -57,7 +64,8 @@ struct Session {
 impl Session {
     /// Sends an offer to the server. Gives its answer too.
     fn open(address: &Address, offer: &str) -> io::Result<(Self, String)> {
-        let agent = http_agent();
+        // Following a redirect would drop the offer.
+        let agent = http_agent_following(0);
         let login = address.basic_login();
         let mut request = agent
             .post(address.url.as_str())

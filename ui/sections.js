@@ -92,7 +92,7 @@ export const keywordsOf = ({ id }) => `${KEYWORDS[id] ?? ""} ${isProtocol(id) ? 
 
 /** What the empty pages of streams say about finding them. */
 export const STREAMS_HINT =
-  "A scan lists the streaming servers it finds, the streams you saved, and those that pass this computer. Servers do not tell which streams they have, so save the address of a stream to have it checked.";
+  "A scan lists the streaming servers it finds with their streams, the streams you saved, and those that pass this computer. Double-click a stream to check and preview it. A server whose streams have unusual names is listed without them: open its check and complete the address.";
 const MEDIA_STREAMS_HINT =
   "A scan lists the streams that senders describe over NMOS or announce over SAP, and those whose traffic passes this computer.";
 /** What other empty pages say about it, where a scan finds less than one might expect. */
@@ -108,7 +108,11 @@ const SCHEMES = { RTSP: "rtsp", RTMP: "rtmp", HLS: "http", SRT: "srt", WebRTC: "
 
 /** What a row of the live streams describes: { kind, protocol, address, saved }, or null for other tables. */
 export function streamOf(table, row) {
-  if (table.id !== "live-streams" && (!isProtocol(table.id) || table.id === "stream-omt")) return null;
+  if (table.id === "stream-omt") {
+    const [ip, port] = ["IP Address", "Port"].map((c) => cell(table, row, c));
+    return { kind: "omt-client", protocol: "OMT", address: `omt://${ip}:${port}`, saved: false };
+  }
+  if (table.id !== "live-streams" && !isProtocol(table.id)) return null;
   const [protocol, status, server, address] = ["Protocol", "Status", "Server Address", "Stream"].map((c) => cell(table, row, c));
   const start = status === "Server" ? `${SCHEMES[protocol]}://${server}` : ""; // the user adds which stream
   return { kind: `${protocol.toLowerCase()}-client`, protocol, address: address || start, saved: SAVED_STATUS.includes(status) };

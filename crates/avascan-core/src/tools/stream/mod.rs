@@ -109,18 +109,21 @@ fn play(config: &ToolConfig, screen: Option<Arc<Screen>>) -> io::Result<Runner> 
     }))
 }
 
-/// The protocol a tool checks, if its streams can be saved. OMT sources
-/// announce themselves, so there is no need to.
+/// The checks whose streams can be saved. OMT sources announce themselves, so
+/// there is no need to.
+const PROTOCOLS: &[(Kind, &str)] = &[
+    (Kind::RtspClient, live::RTSP),
+    (Kind::RtmpClient, live::RTMP),
+    (Kind::HlsClient, live::HLS),
+    (Kind::SrtClient, live::SRT),
+    (Kind::WebrtcClient, live::WEBRTC),
+    (Kind::MpegTsClient, live::MPEG_TS),
+];
+
+/// The protocol a tool checks, if its streams can be saved.
 pub fn protocol_of(kind: Kind) -> Option<&'static str> {
-    Some(match kind {
-        Kind::RtspClient => live::RTSP,
-        Kind::RtmpClient => live::RTMP,
-        Kind::HlsClient => live::HLS,
-        Kind::SrtClient => live::SRT,
-        Kind::WebrtcClient => live::WEBRTC,
-        Kind::MpegTsClient => live::MPEG_TS,
-        _ => return None,
-    })
+    let mut protocols = PROTOCOLS.iter();
+    protocols.find(|(k, _)| *k == kind).map(|(_, p)| *p)
 }
 
 /// The address of the stream a check is set to, refused if it has a secret.
@@ -176,6 +179,22 @@ pub fn sample(kind: Kind, address: &str) -> io::Result<Sample> {
     Ok(Sample {
         bits_per_sec: monitor.rate.or(monitor.measured_rate()),
         tracks: monitor.tracks.into_inner(),
+    })
+}
+
+/// Looks whether a server has a stream at an address nobody asked for. Unlike
+/// a check, it never follows the server's answers to other hosts.
+pub fn look(protocol: &str, address: &str) -> io::Result<Sample> {
+    let kind = PROTOCOLS.iter().find(|(_, p)| *p == protocol);
+    let kind = kind.ok_or_else(|| invalid("Unknown protocol"))?.0;
+    let tracks = match kind {
+        Kind::HlsClient => hls::look(&Address::parse(address, "", "")?)?,
+        Kind::WebrtcClient => webrtc::look(&Address::parse(address, "", "")?)?,
+        _ => return sample(kind, address),
+    };
+    Ok(Sample {
+        tracks,
+        bits_per_sec: None,
     })
 }
 
@@ -512,12 +531,19 @@ pub(super) fn is_timeout(error: &io::Error) -> bool {
 
 /// An HTTP client that also speaks HTTPS, for the protocols built on them.
 fn http_agent() -> ureq::Agent {
+    http_agent_following(10)
+}
+
+/// The same, following at most so many redirects.
+fn http_agent_following(redirects: u32) -> ureq::Agent {
     let tls = TlsConfig::builder()
         .unversioned_rustls_crypto_provider(Arc::new(crate::tls::crypto_provider()));
     ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
         .proxy(None)
         .http_status_as_error(false)
+        .max_redirects(redirects)
+        .max_redirects_will_error(false)
         .tls_config(tls.build())
         .build()
         .into()
