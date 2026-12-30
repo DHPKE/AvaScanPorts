@@ -151,8 +151,12 @@ fn on_resolved(ctx: &Ctx, service: &ResolvedService) {
         });
         (NameSource::Bonjour, name.unwrap_or_default())
     };
+    let model = model(|key| service.get_property_val_str(key));
     for ip in &neighbors {
         state.name_host(*ip, NameSource::Mdns, &host);
+        if let Some(model) = &model {
+            state.learn_name(*ip, NameSource::Model, model);
+        }
         if source == NameSource::Bonjour {
             state.learn_name(*ip, source, &name);
         } else {
@@ -265,6 +269,15 @@ fn device_name<'a>(
     .map(str::to_string)
 }
 
+/// The model of the device a service runs on, under the keys printers,
+/// Chromecasts and HomeKit devices, AirPlay speakers and others use for it.
+fn model<'a>(property: impl Fn(&str) -> Option<&'a str>) -> Option<String> {
+    ["ty", "md", "am", "model"]
+        .into_iter()
+        .find_map(property)
+        .map(str::to_string)
+}
+
 /// The video protocol of a service type.
 fn video_protocol(service_type: &str) -> Option<NameSource> {
     match service_type {
@@ -332,6 +345,10 @@ mod tests {
             Some("Studio TV")
         );
         assert_eq!(name("_osc._udp", "Cue list"), None);
+        assert_eq!(
+            model(|key| (key == "model").then_some("XT1144")).as_deref(),
+            Some("XT1144")
+        );
         assert_eq!(
             parse_dante_name("_netaudio-chan._udp", "Mic 1@Stagebox"),
             ("Stagebox", Some("Mic 1"))

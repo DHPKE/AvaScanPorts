@@ -93,6 +93,7 @@ pub fn start_all(ctx: &Ctx) -> Vec<JoinHandle<()>> {
     if ctx.options.active_probing {
         handles.push(ctx.spawn("names", names::ask));
         handles.push(ctx.spawn("upnp", names::search_upnp));
+        handles.push(ctx.spawn("onvif", names::search_onvif));
         handles.push(ctx.spawn("snmp", snmp::run));
         handles.push(ctx.spawn("ports", ports::run));
         handles.push(ctx.spawn("pjlink", pjlink::run));

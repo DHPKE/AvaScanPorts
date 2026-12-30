@@ -20,6 +20,7 @@ pub mod protocols;
 mod records;
 mod saved_streams;
 mod sockets;
+mod tls;
 pub mod tools;
 mod util;
 mod workers;

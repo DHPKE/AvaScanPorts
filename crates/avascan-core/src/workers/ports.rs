@@ -1,11 +1,12 @@
 //! Service discovery on known hosts: which management and control ports are
-//! open, and what answers on them (HTTP page titles, SSH banners, NTP servers).
+//! open, and what answers on them (web page titles, certificates, SSH banners, NTP servers).
 
 use super::{sdvoe, Ctx};
 use crate::limits::{self, Capped};
 use crate::names::NameSource;
-use crate::protocols::{live, ntp, rtmp, srt};
+use crate::protocols::{certificate, live, ntp, rtmp, srt};
 use crate::records::Service;
+use crate::tls;
 use crate::util::unescape;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -50,8 +51,11 @@ pub const PORTS: &[(u16, &str)] = &[
     (49280, "Yamaha RCP"),
     (51325, "A&H dLive"),
     (53000, "QLab"),
+    (APPLE_MOBILE, "Apple Mobile Sync"),
 ];
 
+/// Only iPhones and iPads listen here, and they tell little else about themselves.
+const APPLE_MOBILE: u16 = 62078;
 /// Where the MediaMTX server offers streams to players and browsers.
 const MEDIAMTX_HLS: u16 = 8888;
 const MEDIAMTX_WEBRTC: u16 = 8889;
@@ -61,6 +65,8 @@ const READ_TIMEOUT: Duration = Duration::from_millis(1500);
 /// Longest a service may take to identify itself, however slowly it trickles bytes.
 const BANNER_DEADLINE: Duration = Duration::from_secs(4);
 const MAX_BANNER: usize = 16 * 1024;
+/// Most redirects followed to the start page of a web server.
+const MAX_REDIRECTS: usize = 2;
 /// Most scripts of a web page that are read, and most of each.
 const MAX_SCRIPTS: usize = 8;
 const MAX_SCRIPT: usize = 512 * 1024;
@@ -116,8 +122,10 @@ fn scan(ctx: &Ctx, jobs: &[(Ipv4Addr, u16, &'static str)]) {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Answer {
     detail: String,
-    /// The title of its web page, when that names the device.
+    /// The title or login prompt of its web page, when that names the device.
     page_name: Option<String>,
+    /// The name in its certificate.
+    certificate: Option<String>,
     /// The streaming protocols it speaks.
     streams: Vec<&'static str>,
 }
@@ -189,11 +197,95 @@ pub fn connect(ip: Ipv4Addr, port: u16) -> io::Result<TcpStream> {
     Ok(stream)
 }
 
-/// The response to a request for `path`, at most `limit` bytes of it.
-fn http_get(stream: &mut TcpStream, ip: Ipv4Addr, path: &str, limit: usize) -> io::Result<String> {
-    let request = format!("GET {path} HTTP/1.0\r\nHost: {ip}\r\nUser-Agent: AvaScan\r\n\r\n");
+/// The response to a request for `url`, at most `limit` bytes of it.
+fn http_get(stream: &mut (impl Read + Write), url: &Url, limit: usize) -> io::Result<String> {
+    let host = &url[Position::BeforeHost..Position::AfterPort];
+    let path = &url[Position::BeforePath..Position::AfterQuery];
+    let request = format!("GET {path} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: AvaScan\r\n\r\n");
     stream.write_all(request.as_bytes())?;
     Ok(read_some(stream, limit))
+}
+
+/// The start page of the web server at `start`, following redirects within the
+/// server, with its address. `connect` opens the further connections.
+fn start_page<S: Read + Write>(
+    mut stream: S,
+    start: Url,
+    connect: impl Fn() -> io::Result<S>,
+) -> io::Result<(Url, String)> {
+    let mut page = (start.clone(), http_get(&mut stream, &start, MAX_BANNER)?);
+    for _ in 0..MAX_REDIRECTS {
+        let Some(url) = redirect(&page.0, &page.1) else {
+            break;
+        };
+        let Ok(response) = connect().and_then(|mut s| http_get(&mut s, &url, MAX_BANNER)) else {
+            break;
+        };
+        page = (url, response);
+    }
+    Ok(page)
+}
+
+/// Where a response redirects to, if that is on the same server.
+fn redirect(url: &Url, response: &str) -> Option<Url> {
+    let (head, _) = split_response(response);
+    let target = url.join(&header(head, "Location")?).ok()?;
+    (status(head).starts_with('3') && target.origin() == url.origin()).then_some(target)
+}
+
+fn http_probe(stream: TcpStream, ip: Ipv4Addr, port: u16) -> Option<Answer> {
+    let start = Url::parse(&format!("http://{ip}:{port}/")).ok()?;
+    let (url, response) = start_page(stream, start, || connect(ip, port)).ok()?;
+    Some(Answer {
+        streams: page_streams(ip, port, &url, &response),
+        ..http_answer(&response)
+    })
+}
+
+/// Reads the certificate and, if the device speaks a TLS we do, the start page.
+fn https_probe(stream: TcpStream, ip: Ipv4Addr, port: u16) -> Option<Answer> {
+    let start = Url::parse(&format!("https://{ip}:{port}/")).ok()?;
+    let first = tls::handshake(stream);
+    let secure = || {
+        let handshake = tls::handshake(connect(ip, port)?);
+        handshake
+            .stream
+            .ok_or_else(|| io::ErrorKind::ConnectionAborted.into())
+    };
+    let page = first
+        .stream
+        .and_then(|stream| start_page(stream, start, secure).ok())
+        .map(|(_, response)| http_answer(&response));
+    Some(with_certificate(
+        page.unwrap_or_default(),
+        first.certificate.as_deref(),
+    ))
+}
+
+/// Asks a Windows remote desktop for TLS, whose certificate names the computer.
+fn rdp_probe(mut stream: TcpStream) -> io::Result<Answer> {
+    /// An X.224 connection request that offers TLS and CredSSP (MS-RDPBCGR 2.2.1.1).
+    const REQUEST: [u8; 19] = [3, 0, 0, 19, 14, 0xe0, 0, 0, 0, 0, 0, 1, 0, 8, 0, 3, 0, 0, 0];
+    stream.write_all(&REQUEST)?;
+    // The confirmation has the same length.
+    stream.read_exact(&mut [0; REQUEST.len()])?;
+    let certificate = tls::handshake(stream).certificate;
+    Ok(with_certificate(Answer::default(), certificate.as_deref()))
+}
+
+/// Adds the name in a certificate to an answer.
+fn with_certificate(mut answer: Answer, der: Option<&[u8]>) -> Answer {
+    answer.certificate = der.and_then(certificate::device_name);
+    if let Some(name) = &answer.certificate {
+        let separator = if answer.detail.is_empty() {
+            ""
+        } else {
+            " — "
+        };
+        let detail = format!("{}{separator}Certificate: {name}", answer.detail);
+        answer.detail = limits::text(detail);
+    }
+    answer
 }
 
 /// Connects to the port and, for text protocols, reads what identifies the service.
@@ -209,12 +301,9 @@ fn probe(ip: Ipv4Addr, port: u16, name: &str) -> Option<Answer> {
     }
     let mut stream = connect(ip, port).ok()?;
     let answer = match name {
-        "HTTP" => http_get(&mut stream, ip, "/", MAX_BANNER)
-            .ok()
-            .map(|response| Answer {
-                streams: page_streams(ip, port, &response),
-                ..http_answer(&response)
-            }),
+        "HTTP" => http_probe(stream, ip, port),
+        "HTTPS" => https_probe(stream, ip, port),
+        "RDP" => rdp_probe(stream).ok(),
         "RTSP" => {
             let request = "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nUser-Agent: AvaScan\r\n\r\n";
             stream
@@ -242,6 +331,12 @@ fn record(ctx: &Ctx, ip: Ipv4Addr, port: u16, name: &'static str, answer: Answer
     }
     if let Some(page_name) = &answer.page_name {
         state.learn_name(ip, NameSource::WebPage, page_name);
+    }
+    if port == APPLE_MOBILE {
+        state.learn_name(ip, NameSource::Model, "iPhone or iPad");
+    }
+    if let Some(name) = &answer.certificate {
+        state.learn_name(ip, NameSource::Certificate, name);
     }
     let (device, given_name) = match state.hosts.get(&ip) {
         Some(host) => (
@@ -299,7 +394,7 @@ fn forget(ctx: &Ctx, ip: Ipv4Addr, port: u16) {
 }
 
 /// Reads what the service sends until it closes, goes quiet or runs out of time.
-fn read_some(stream: &mut TcpStream, limit: usize) -> String {
+fn read_some(stream: &mut impl Read, limit: usize) -> String {
     let deadline = Instant::now() + BANNER_DEADLINE;
     let mut received = Vec::new();
     let mut chunk = [0u8; 2048];
@@ -335,12 +430,12 @@ fn header(head: &str, name: &str) -> Option<String> {
 fn rtsp_answer(response: &str) -> Answer {
     Answer {
         detail: limits::text(header(response, "Server").unwrap_or_default()),
-        page_name: None,
         streams: if response.starts_with("RTSP/") {
             vec![live::RTSP]
         } else {
             Vec::new()
         },
+        ..Default::default()
     }
 }
 
@@ -349,20 +444,32 @@ fn split_response(response: &str) -> (&str, &str) {
     response.split_once("\r\n\r\n").unwrap_or((response, ""))
 }
 
+/// The status code of an HTTP response.
+fn status(head: &str) -> &str {
+    let line = head.lines().next().unwrap_or_default();
+    line.split_whitespace().nth(1).unwrap_or_default()
+}
+
+/// What a web server that wants a login calls itself.
+fn login_realm(head: &str) -> Option<String> {
+    let challenge = header(head, "WWW-Authenticate")?;
+    let (_, realm) = challenge.split_once("realm=\"")?;
+    Some(realm.split('"').next()?.to_string())
+}
+
 /// Summarises an HTTP response as "page title — server — status".
 fn http_answer(response: &str) -> Answer {
     let (head, body) = split_response(response);
     let server = header(head, "Server");
     let title = html_title(body);
-    let status = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .unwrap_or_default();
+    let status = status(head);
     // The title of an error page names the error, not the device.
-    let page_name = title
-        .clone()
-        .filter(|title| status == "200" && !is_generic_title(title));
+    let page_name = match status {
+        "200" => title.clone(),
+        "401" => login_realm(head),
+        _ => None,
+    }
+    .filter(|name| !is_generic_title(name));
     let summary = [
         title,
         server,
@@ -382,20 +489,16 @@ fn http_answer(response: &str) -> Answer {
 
 /// The streaming protocols of a web server, by its start page and the scripts
 /// that page loads, as players often keep their addresses there.
-fn page_streams(ip: Ipv4Addr, port: u16, response: &str) -> Vec<&'static str> {
+fn page_streams(ip: Ipv4Addr, port: u16, url: &Url, response: &str) -> Vec<&'static str> {
     let (head, page) = split_response(response);
     let mut streams = web_streams(port, header(head, "Server").as_deref(), page);
-    let Ok(start) = Url::parse(&format!("http://{ip}:{port}/")) else {
-        return streams;
-    };
     let mut scripts = Vec::new();
-    add_scripts(&mut scripts, &start, page);
+    add_scripts(&mut scripts, url, page);
     let mut next = 0;
     while let Some(script) = scripts.get(next).cloned() {
         next += 1;
-        let path = &script[Position::BeforePath..Position::AfterQuery];
         let response =
-            connect(ip, port).and_then(|mut stream| http_get(&mut stream, ip, path, MAX_SCRIPT));
+            connect(ip, port).and_then(|mut stream| http_get(&mut stream, &script, MAX_SCRIPT));
         let Ok(response) = response else { break };
         let (_, code) = split_response(&response);
         for protocol in web_streams(port, None, code) {
@@ -440,7 +543,7 @@ fn web_streams(port: u16, server: Option<&str>, body: &str) -> Vec<&'static str>
     .collect()
 }
 
-/// Whether a page title could belong to any device.
+/// Whether a page title or login prompt could belong to any device.
 fn is_generic_title(title: &str) -> bool {
     const TITLES: &[&str] = &[
         "login",
@@ -459,6 +562,12 @@ fn is_generic_title(title: &str) -> bool {
         "web interface",
         "iis windows",
         "iis windows server",
+        "authentication required",
+        "authorization required",
+        "protected",
+        "restricted",
+        "restricted area",
+        "secure area",
     ];
     const BEGINNINGS: &[&str] = &[
         "index of",
@@ -472,7 +581,11 @@ fn is_generic_title(title: &str) -> bool {
         "apache2",
     ];
     let title = title.to_lowercase();
-    TITLES.contains(&title.as_str()) || BEGINNINGS.iter().any(|b| title.starts_with(b))
+    // Pages that build themselves begin with a title such as "Opening...".
+    let is_loading = title.ends_with("...") || title.ends_with('…');
+    is_loading
+        || TITLES.contains(&title.as_str())
+        || BEGINNINGS.iter().any(|b| title.starts_with(b))
 }
 
 fn html_title(body: &str) -> Option<String> {
@@ -516,6 +629,28 @@ mod tests {
         assert_eq!(name(404, "Not Found"), None);
         assert_eq!(name(200, "Login"), None);
         assert_eq!(name(200, "Welcome to nginx!"), None);
+        assert_eq!(name(200, "Opening..."), None);
+        let realm = |realm| {
+            let head = format!("HTTP/1.1 401 X\r\nWWW-Authenticate: Basic realm=\"{realm}\"");
+            http_answer(&format!("{head}\r\n\r\n<title>401</title>")).page_name
+        };
+        assert_eq!(realm("BrightSign Pack").as_deref(), Some("BrightSign Pack"));
+        assert_eq!(realm("Restricted"), None);
+    }
+
+    #[test]
+    fn follows_redirects_within_the_server_only() {
+        let url = Url::parse("http://10.0.0.5:8080/").unwrap();
+        let target = |status, location| {
+            let response = format!("HTTP/1.1 {status} X\r\nLocation: {location}\r\n\r\n");
+            redirect(&url, &response).map(String::from)
+        };
+        let login = Some("http://10.0.0.5:8080/login".to_string());
+        assert_eq!(target(302, "/login"), login);
+        assert_eq!(target(301, "http://10.0.0.5:8080/login"), login);
+        assert_eq!(target(200, "/login"), None);
+        assert_eq!(target(302, "http://10.0.0.6:8080/"), None);
+        assert_eq!(target(302, "https://10.0.0.5/"), None);
     }
 
     #[test]

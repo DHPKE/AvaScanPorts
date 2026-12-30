@@ -2,6 +2,8 @@
 //! cache, then reading that cache and checking that quiet hosts are still there.
 
 use super::Ctx;
+use crate::inventory::State;
+use crate::names::NameSource;
 use crate::net::NetInterface;
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
@@ -19,12 +21,17 @@ const CHECK_TIMEOUT: Duration = Duration::from_millis(500);
 const PARALLEL_CHECKS: usize = 32;
 
 pub fn run(ctx: Ctx) {
+    let own_name = dns_lookup::get_hostname().unwrap_or_default();
     for round in 0u32.. {
         if ctx.options.active_probing && round % SWEEP_EVERY == 0 {
             sweep(&ctx);
         }
         let neighbors = neighbor_table(&ctx.iface);
-        ctx.inventory.lock().neighbor_cache(&neighbors, "ARP");
+        {
+            let mut state = ctx.inventory.lock();
+            state.neighbor_cache(&neighbors, "ARP");
+            list_this_computer(&mut state, &ctx.iface, &own_name);
+        }
         if ctx.options.active_probing {
             check_quiet_hosts(&ctx);
         }
@@ -32,6 +39,15 @@ pub fn run(ctx: Ctx) {
             break;
         }
     }
+}
+
+/// The scan asks only other devices, so this computer is listed by what it knows of itself.
+fn list_this_computer(state: &mut State, iface: &NetInterface, name: &str) {
+    let source = NameSource::ThisComputer;
+    if let Some(mac) = iface.mac.as_deref().and_then(parse_mac) {
+        state.host_mac(iface.ipv4, mac, source.label());
+    }
+    state.name_host(iface.ipv4, source, name);
 }
 
 fn sweep(ctx: &Ctx) {
@@ -172,6 +188,19 @@ mod tests {
             mac: None,
             index: 1,
         }
+    }
+
+    #[test]
+    fn lists_this_computer_by_name() {
+        let mut state = State::default();
+        let iface = NetInterface {
+            mac: Some("00:1d:c1:00:00:09".into()),
+            ..iface("en0")
+        };
+        list_this_computer(&mut state, &iface, "MacStudio.local");
+        let host = &state.hosts[&iface.ipv4];
+        assert_eq!(host.display_name(), "MacStudio");
+        assert_eq!(host.mac, Some([0, 0x1d, 0xc1, 0, 0, 9]));
     }
 
     #[test]

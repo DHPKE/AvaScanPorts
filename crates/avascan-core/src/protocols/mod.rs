@@ -4,6 +4,7 @@
 pub mod ableton_link;
 pub mod artnet;
 pub mod avdecc;
+pub mod certificate;
 pub mod clx;
 pub mod dhcp;
 pub mod dns;
@@ -17,6 +18,7 @@ pub mod mpegts;
 pub mod netbios;
 pub mod ntp;
 pub mod omt;
+pub mod onvif;
 pub mod osc;
 pub mod psn;
 pub mod ptp;

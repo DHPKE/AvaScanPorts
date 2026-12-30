@@ -65,8 +65,19 @@ fn collect_responses(ctx: &Ctx, socket: &UdpSocket, targets: HashSet<Ipv4Addr>) 
             state.log("Info", format!("SNMP agent {} at {ip}", agent.name));
         }
         state.name_host(ip, NameSource::Snmp, &agent.name);
+        if let Some(model) = model(&agent.description) {
+            state.learn_name(ip, NameSource::Model, model);
+        }
         state.snmp.insert(ip, agent);
     }
+}
+
+/// The model a system description begins with. One of a general operating
+/// system says nothing about the device.
+fn model(description: &str) -> Option<&str> {
+    const SYSTEMS: &[&str] = &["Linux ", "Darwin ", "FreeBSD ", "Hardware: "];
+    let model = description.split([',', ';', '\r', '\n']).next()?.trim();
+    (!SYSTEMS.iter().any(|system| model.starts_with(system))).then_some(model)
 }
 
 fn to_agent(ip: Ipv4Addr, bindings: &[(String, Value)]) -> SnmpAgent {
@@ -98,4 +109,15 @@ fn to_agent(ip: Ipv4Addr, bindings: &[(String, Value)]) -> SnmpAgent {
         }
     }
     agent
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_model_in_a_description() {
+        assert_eq!(model("Archer MR600, build 1"), Some("Archer MR600"));
+        assert_eq!(model("Linux stagebox 5.10.0 #1 SMP"), None);
+    }
 }
