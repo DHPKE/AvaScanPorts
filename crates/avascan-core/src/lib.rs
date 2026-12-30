@@ -15,6 +15,7 @@ mod inventory;
 mod limits;
 mod names;
 mod net;
+mod own_traffic;
 mod pjlink;
 pub mod protocols;
 mod records;

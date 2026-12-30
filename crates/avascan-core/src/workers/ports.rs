@@ -4,13 +4,15 @@
 use super::{sdvoe, Ctx};
 use crate::limits::{self, Capped};
 use crate::names::NameSource;
+use crate::own_traffic;
 use crate::protocols::{certificate, live, ntp, rtmp, srt};
 use crate::records::Service;
 use crate::tls;
 use crate::util::unescape;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use url::{Position, Url};
 
@@ -71,12 +73,19 @@ const MAX_REDIRECTS: usize = 2;
 const MAX_SCRIPTS: usize = 8;
 /// Most of a web page or script that is read.
 const MAX_WEB_FILE: usize = 512 * 1024;
-const PARALLEL: usize = 32;
-const ROUND_INTERVAL: Duration = Duration::from_secs(20);
+const PARALLEL: usize = 64;
+/// How soon devices found in the meantime are probed.
+const ROUND_INTERVAL: Duration = Duration::from_secs(1);
+/// How often devices without a name are tried for a phone that woke up.
+const PHONE_INTERVAL: Duration = Duration::from_secs(20);
 const RESCAN_AFTER: Duration = Duration::from_secs(300);
+
+/// A port to probe, with the service conventionally found there.
+type Job = (Ipv4Addr, u16, &'static str);
 
 pub fn run(ctx: Ctx) {
     let mut scanned: HashMap<Ipv4Addr, Instant> = HashMap::new();
+    let mut phones_tried = Instant::now();
     loop {
         let neighbors: Vec<(Ipv4Addr, bool)> = ctx
             .inventory
@@ -89,17 +98,17 @@ pub fn run(ctx: Ctx) {
         let (due, waiting): (Vec<_>, Vec<_>) = neighbors
             .into_iter()
             .partition(|(ip, _)| scanned.get(ip).is_none_or(|t| t.elapsed() > RESCAN_AFTER));
-        let jobs: Vec<(Ipv4Addr, u16, &'static str)> = due
+        // Port by port, so no device gets all its probes at once.
+        let mut jobs: Vec<Job> = PORTS
             .iter()
-            .flat_map(|&(ip, _)| PORTS.iter().map(move |&(port, name)| (ip, port, name)))
-            // Phones sleep most of the time, so those without a name are tried every round.
-            .chain(
-                waiting
-                    .iter()
-                    .filter(|(_, nameless)| *nameless)
-                    .map(|&(ip, _)| (ip, APPLE_MOBILE, service_name(APPLE_MOBILE))),
-            )
+            .flat_map(|&(port, name)| due.iter().map(move |&(ip, _)| (ip, port, name)))
             .collect();
+        // Phones sleep most of the time, so those without a name are tried again and again.
+        if phones_tried.elapsed() > PHONE_INTERVAL {
+            phones_tried = Instant::now();
+            let nameless = waiting.iter().filter(|(_, nameless)| *nameless);
+            jobs.extend(nameless.map(|&(ip, _)| (ip, APPLE_MOBILE, service_name(APPLE_MOBILE))));
+        }
         scan(&ctx, &jobs);
         scanned.extend(due.into_iter().map(|(ip, _)| (ip, Instant::now())));
         if !ctx.sleep(ROUND_INTERVAL) {
@@ -108,13 +117,13 @@ pub fn run(ctx: Ctx) {
     }
 }
 
-/// Probes `jobs` on a fixed number of threads.
-fn scan(ctx: &Ctx, jobs: &[(Ipv4Addr, u16, &'static str)]) {
-    let chunk = jobs.len().div_ceil(PARALLEL).max(1);
+/// Probes `jobs` on a fixed number of threads, each taking the next one when it is free.
+fn scan(ctx: &Ctx, jobs: &[Job]) {
+    let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
-        for batch in jobs.chunks(chunk) {
-            scope.spawn(move || {
-                for &(ip, port, name) in batch {
+        for _ in 0..PARALLEL.min(jobs.len()) {
+            scope.spawn(|| {
+                while let Some(&(ip, port, name)) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
                     if !ctx.running() {
                         return;
                     }
@@ -164,6 +173,7 @@ fn probe_srt(ip: Ipv4Addr, port: u16) -> Option<Answer> {
     let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect((ip, port)).ok()?;
     socket.set_read_timeout(Some(CONNECT_TIMEOUT)).ok()?;
+    own_traffic::note_udp(&socket);
     let caller = srt::Caller {
         socket: rand::random::<u32>() >> 2 | 1,
         sequence: 0,
@@ -201,7 +211,7 @@ fn rtmp_answer(stream: &mut TcpStream) -> io::Result<Answer> {
 }
 
 pub fn connect(ip: Ipv4Addr, port: u16) -> io::Result<TcpStream> {
-    let stream = TcpStream::connect_timeout(&SocketAddr::from((ip, port)), CONNECT_TIMEOUT)?;
+    let stream = own_traffic::connect(ip, port, CONNECT_TIMEOUT)?;
     stream.set_read_timeout(Some(READ_TIMEOUT))?;
     stream.set_write_timeout(Some(READ_TIMEOUT))?;
     Ok(stream)

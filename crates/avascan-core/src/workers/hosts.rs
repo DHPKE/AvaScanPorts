@@ -5,8 +5,9 @@ use super::Ctx;
 use crate::inventory::State;
 use crate::names::NameSource;
 use crate::net::NetInterface;
+use crate::own_traffic;
 use std::io::ErrorKind;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::time::Duration;
 
 const REFRESH: Duration = Duration::from_secs(10);
@@ -54,6 +55,7 @@ fn sweep(ctx: &Ctx) {
     let Ok(socket) = UdpSocket::bind((ctx.iface.ipv4, 0)) else {
         return;
     };
+    own_traffic::note_udp(&socket);
     for ip in ctx.iface.sweep_targets() {
         if !ctx.running() {
             return;
@@ -95,8 +97,7 @@ fn check_quiet_hosts(ctx: &Ctx) {
 
 /// Whether the host accepts or refuses a TCP connection: either way it is there.
 fn answers(ip: Ipv4Addr) -> bool {
-    let address = SocketAddr::new(IpAddr::V4(ip), CHECK_PORT);
-    match TcpStream::connect_timeout(&address, CHECK_TIMEOUT) {
+    match own_traffic::connect(ip, CHECK_PORT, CHECK_TIMEOUT) {
         Ok(_) => true,
         Err(e) => e.kind() == ErrorKind::ConnectionRefused,
     }

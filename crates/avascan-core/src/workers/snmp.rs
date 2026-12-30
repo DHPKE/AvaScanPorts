@@ -3,6 +3,7 @@
 use super::Ctx;
 use crate::limits;
 use crate::names::NameSource;
+use crate::own_traffic;
 use crate::protocols::snmp::{self, Value, SYSTEM_OIDS};
 use crate::records::SnmpAgent;
 use std::collections::HashSet;
@@ -36,6 +37,7 @@ pub fn run(ctx: Ctx) {
             .copied()
             .filter(|ip| ctx.iface.is_neighbor(*ip))
             .collect();
+        own_traffic::note_udp(&socket);
         for ip in &targets {
             let _ = socket.send_to(&request, SocketAddr::new(IpAddr::V4(*ip), snmp::PORT));
         }
