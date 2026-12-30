@@ -4,6 +4,7 @@
 use super::{hosts, Ctx};
 use crate::names::NameSource;
 use crate::net::{self, DeviceHttp, NetInterface};
+use crate::own_traffic;
 use crate::protocols::{dns, netbios, onvif, ssdp};
 use crate::records::Host;
 use std::collections::{HashMap, HashSet};
@@ -138,6 +139,7 @@ fn ask_one(host: &mut Host, iface: &NetInterface) {
 }
 
 fn send_questions(socket: &UdpSocket, ip: Ipv4Addr) {
+    own_traffic::note_udp(socket);
     let reverse = dns::reverse_query(QUERY_ID, ip);
     let _ = socket.send_to(&netbios::status_request(QUERY_ID), (ip, netbios::PORT));
     let _ = socket.send_to(&reverse, (ip, dns::MDNS_PORT));
@@ -165,6 +167,7 @@ pub fn search_upnp(ctx: Ctx) {
     };
     let http = DeviceHttp::new();
     loop {
+        own_traffic::note_udp(&socket);
         let _ = socket.send_to(ssdp::SEARCH.as_bytes(), (ssdp::GROUP, ssdp::PORT));
         let mut descriptions: HashMap<Ipv4Addr, String> = HashMap::new();
         receive(&ctx, &socket, |from, packet| {
@@ -199,6 +202,7 @@ pub fn search_onvif(ctx: Ctx) {
     };
     loop {
         let search = onvif::search(rand::random());
+        own_traffic::note_udp(&socket);
         let _ = socket.send_to(search.as_bytes(), (onvif::GROUP, onvif::PORT));
         receive(&ctx, &socket, |from, packet| {
             let ip = *from.ip();

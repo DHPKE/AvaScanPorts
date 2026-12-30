@@ -9,6 +9,7 @@ use crate::ingest;
 use crate::inventory::State;
 use crate::limits::{Capped, CappedSet};
 use crate::net::NetInterface;
+use crate::own_traffic;
 use crate::protocols::{frame, lldp, media, ptp, sdvoe, stp};
 use crate::records::{MulticastGroup, ProtocolStat, Vlan};
 use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
@@ -94,15 +95,13 @@ pub fn dissect(state: &mut State, iface: &NetInterface, len: usize, data: &[u8])
     };
     let frame = frame::Frame { len, ..frame };
     let protocol = frame::classify(&frame);
-    state
-        .protocols
-        .entry(protocol)
-        .or_insert_with(|| ProtocolStat {
-            name: protocol,
-            ..Default::default()
-        })
-        .meter
-        .add(frame.len);
+    let ip = frame.ipv4();
+    let is_probe = ip
+        .as_ref()
+        .is_some_and(|ip| own_traffic::is_probe(ip, iface.ipv4));
+    if !is_probe {
+        count(state, protocol, frame.len);
+    }
 
     if let Some(tag) = frame.outer_vlan {
         let vlan = state.vlans.entry(tag.id).or_insert_with(|| Vlan {
@@ -143,10 +142,11 @@ pub fn dissect(state: &mut State, iface: &NetInterface, len: usize, data: &[u8])
         _ => {}
     }
 
-    let Some(ip) = frame.ipv4() else { return };
+    let Some(ip) = ip else { return };
     // Only same-subnet senders reveal their own MAC; routed traffic shows the gateway's.
     record_local_host(state, iface, ip.src, frame.src_mac, "Traffic");
-    if let Some(group) = multicast_group(state, ip.dst, protocol) {
+    let group = (!is_probe).then(|| multicast_group(state, ip.dst, protocol));
+    if let Some(group) = group.flatten() {
         group.meter.add(frame.len);
         group.sources.insert_capped(ip.src);
         if let Some(udp) = ip.udp() {
@@ -185,6 +185,19 @@ pub fn dissect(state: &mut State, iface: &NetInterface, len: usize, data: &[u8])
         ingest::ipmx_report(state, ip.src, destination, udp.payload);
     }
     ingest::live_stream(state, &ip, frame.len);
+}
+
+/// Adds a frame to the traffic of its protocol.
+fn count(state: &mut State, protocol: &'static str, len: usize) {
+    state
+        .protocols
+        .entry(protocol)
+        .or_insert_with(|| ProtocolStat {
+            name: protocol,
+            ..Default::default()
+        })
+        .meter
+        .add(len);
 }
 
 /// Records a device that listens to the group of all SDVoE encoders or decoders.

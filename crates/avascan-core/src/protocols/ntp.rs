@@ -1,5 +1,6 @@
 //! NTP: the question a client asks a time server and what the reply tells.
 
+use crate::own_traffic;
 use serde::Serialize;
 use std::io;
 use std::net::{Ipv4Addr, UdpSocket};
@@ -76,6 +77,7 @@ pub fn ask(ip: Ipv4Addr, timeout: Duration) -> io::Result<Reply> {
     // Only this server's packets arrive, and a closed port is reported at once.
     socket.connect((ip, PORT))?;
     socket.set_read_timeout(Some(timeout))?;
+    own_traffic::note_udp(&socket);
     let sent = now();
     socket.send(&question(sent))?;
     let mut buf = [0u8; 512];
