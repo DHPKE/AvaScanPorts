@@ -77,21 +77,30 @@ const RESCAN_AFTER: Duration = Duration::from_secs(300);
 pub fn run(ctx: Ctx) {
     let mut scanned: HashMap<Ipv4Addr, Instant> = HashMap::new();
     loop {
-        let due: Vec<Ipv4Addr> = ctx
+        let neighbors: Vec<(Ipv4Addr, bool)> = ctx
             .inventory
             .lock()
             .hosts
-            .keys()
-            .filter(|ip| ctx.iface.is_neighbor(**ip))
-            .filter(|ip| scanned.get(ip).is_none_or(|t| t.elapsed() > RESCAN_AFTER))
-            .copied()
+            .values()
+            .filter(|h| ctx.iface.is_neighbor(h.ip))
+            .map(|h| (h.ip, h.names.best().is_none()))
             .collect();
+        let (due, waiting): (Vec<_>, Vec<_>) = neighbors
+            .into_iter()
+            .partition(|(ip, _)| scanned.get(ip).is_none_or(|t| t.elapsed() > RESCAN_AFTER));
         let jobs: Vec<(Ipv4Addr, u16, &'static str)> = due
             .iter()
-            .flat_map(|ip| PORTS.iter().map(move |&(port, name)| (*ip, port, name)))
+            .flat_map(|&(ip, _)| PORTS.iter().map(move |&(port, name)| (ip, port, name)))
+            // Phones sleep most of the time, so those without a name are tried every round.
+            .chain(
+                waiting
+                    .iter()
+                    .filter(|(_, nameless)| *nameless)
+                    .map(|&(ip, _)| (ip, APPLE_MOBILE, service_name(APPLE_MOBILE))),
+            )
             .collect();
         scan(&ctx, &jobs);
-        scanned.extend(due.into_iter().map(|ip| (ip, Instant::now())));
+        scanned.extend(due.into_iter().map(|(ip, _)| (ip, Instant::now())));
         if !ctx.sleep(ROUND_INTERVAL) {
             return;
         }
