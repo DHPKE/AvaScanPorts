@@ -3,7 +3,7 @@
 //! scan is compared with.
 
 use crate::inventory::State;
-use crate::limits::Capped;
+use crate::limits::{Capped, MAX_RECORDS};
 use crate::names::Names;
 use crate::net::NetInterface;
 use crate::records::{Change, ChangeKind, Host};
@@ -240,15 +240,24 @@ impl Store {
     fn note_devices(&mut self, state: &State) -> bool {
         let Some(scan) = &self.scan else { return false };
         let oldest = seconds(SystemTime::now()).saturating_sub(FORGET_AFTER.as_secs());
-        let devices: Vec<_> = of_network(state, &scan.iface)
-            // Which ports were open is found out again by the next scan.
-            .map(|host| Device {
-                ports: None,
-                ..Device::of(host)
-            })
-            .filter(|device| device.last_seen >= oldest)
-            .collect();
         let network = self.networks.entry(scan.network.clone()).or_default();
+        let listed: BTreeSet<_> = state.hosts.values().filter_map(|h| h.mac).collect();
+        let is_listed = |device: &Device| {
+            state.hosts.contains_key(&device.ip) || device.mac.is_some_and(|m| listed.contains(&m))
+        };
+        // Clearing the results drops devices that are offline; they stay remembered.
+        let unlisted = network.devices.iter().filter(|d| !is_listed(d)).cloned();
+        let found = of_network(state, &scan.iface).map(|host| Device {
+            // Which ports were open is found out again by the next scan.
+            ports: None,
+            ..Device::of(host)
+        });
+        let mut devices: Vec<_> = found
+            .chain(unlisted)
+            .filter(|device| device.last_seen >= oldest)
+            .take(MAX_RECORDS)
+            .collect();
+        devices.sort_by_key(|device| device.ip);
         let is_same =
             |(a, b): (&Device, &Device)| (a.ip, a.mac, &a.names) == (b.ip, b.mac, &b.names);
         let changed = devices.len() != network.devices.len()
@@ -561,5 +570,24 @@ mod tests {
         };
         memory.scan_started(&mut state, &elsewhere);
         assert!(state.hosts.is_empty());
+    }
+
+    #[test]
+    fn clearing_the_results_forgets_no_device() {
+        let memory = Memory::default();
+        let mut state = network();
+        memory.scan_started(&mut state, &iface());
+        memory.scan_stopped(&state);
+
+        // Found again after that: .5 at its address, and .6 at .16.
+        state.clear();
+        memory.start_over();
+        add(&mut state, ip(5), 5);
+        add(&mut state, ip(16), 6);
+        memory.scan_stopped(&state);
+        let store = memory.lock();
+        let devices = store.networks["10.0.0.0/24"].devices.iter();
+        let addresses: Vec<_> = devices.map(|device| device.ip).collect();
+        assert_eq!(addresses, [5, 7, 8, 16].map(ip));
     }
 }
