@@ -3,12 +3,13 @@
 
 use crate::records::Host;
 use crate::util::hex_colon;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
 
 /// Where a name came from, best first: names of the device itself, then
 /// labels people gave it, then names of what runs on it, then what it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum NameSource {
     ThisComputer,
     Lldp,
@@ -33,6 +34,8 @@ pub enum NameSource {
     WebPage,
     Certificate,
     Model,
+    /// What the device was called in an earlier scan.
+    EarlierScan,
 }
 
 impl NameSource {
@@ -61,6 +64,7 @@ impl NameSource {
             Self::WebPage => "Web page",
             Self::Certificate => "Certificate",
             Self::Model => "Model",
+            Self::EarlierScan => "Earlier scan",
         }
     }
 
@@ -82,7 +86,7 @@ impl NameSource {
 }
 
 /// The names one device goes by.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Names(BTreeMap<NameSource, String>);
 
 impl Names {
@@ -118,6 +122,33 @@ impl Names {
             .map(|(name, sources)| format!("{name} ({})", sources.join(", ")))
             .collect::<Vec<_>>()
             .join(", ")
+    }
+
+    /// The best of these names, as those of an earlier scan.
+    pub fn remembered(&self) -> Self {
+        let best = self
+            .best()
+            .map(|name| (NameSource::EarlierScan, name.into()));
+        Self(best.into_iter().collect())
+    }
+
+    /// Drops the name from an earlier scan: another device has the address now.
+    pub fn forget_earlier(&mut self) {
+        self.0.remove(&NameSource::EarlierScan);
+    }
+
+    /// The old name of a device whose names are `now`, if one source calls it
+    /// something else than before. The DNS name belongs to the address.
+    pub fn renamed(&self, now: &Names) -> Option<&str> {
+        let own = |source: &NameSource| {
+            !source.is_shared() && !matches!(source, NameSource::Dns | NameSource::EarlierScan)
+        };
+        let mut before = self.0.iter().filter(|(source, _)| own(source));
+        let changed = before.find(|(source, old)| {
+            let new = now.0.get(source);
+            new.is_some_and(|new| !new.eq_ignore_ascii_case(old))
+        });
+        changed.map(|(_, old)| old.as_str())
     }
 
     /// Takes over the names a device had at its previous address, except the

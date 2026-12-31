@@ -290,6 +290,9 @@ button, input, select { font: inherit; color: inherit; }
 /* The scrollbar always has its place, so columns keep their width. */
 .view { flex: 1; overflow: auto scroll; min-height: 0; outline: none; }
 
+.known-good { display: flex; align-items: center; gap: 8px; padding: 10px 20px; border-bottom: 1px solid var(--separator); color: var(--label-secondary); }
+.known-good span { flex: 1; min-width: 0; }
+
 .connection { padding: 8px 20px; border-bottom: 1px solid var(--separator); background: rgba(255, 159, 10, 0.12); color: var(--orange); }
 
 .banner {

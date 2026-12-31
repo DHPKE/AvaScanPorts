@@ -5,9 +5,12 @@
 //! It has no login of its own, so it listens on 127.0.0.1 by default: put it
 //! behind a reverse proxy that does authentication and TLS.
 
+mod resume;
+
 use avascan_core::analyzer::Query;
 use avascan_core::tools::{Kind, Outgoing, ToolConfig};
-use avascan_core::{occupied, DhcpConfig, Engine, Previews, ScanOptions, Tools, Transport};
+use avascan_core::{occupied, DhcpConfig, Engine, Previews, Tools, Transport};
+use resume::Resume;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -116,6 +119,7 @@ const FILES: [(&str, &[u8], &str); 18] = [
 
 struct App {
     engine: Engine,
+    resume: Resume,
     tools: Tools,
     previews: Previews,
 }
@@ -136,15 +140,17 @@ fn main() {
         }
     };
     eprintln!("AvaScan web edition on http://{listen}/");
+    // systemd names the service's folder; by hand it is the current one.
+    let folder = PathBuf::from(std::env::var_os("STATE_DIRECTORY").unwrap_or_default());
     let app = Arc::new(App {
         engine: Engine::new(),
+        resume: Resume::new(folder.join("scan.json")),
         tools: Tools::default(),
         previews: Previews::default(),
     });
-    // systemd names the service's folder; by hand it is the current one.
-    let folder = std::env::var_os("STATE_DIRECTORY").unwrap_or_default();
-    app.engine
-        .load_streams(PathBuf::from(folder).join("streams.json"));
+    app.engine.load(&folder);
+    let resuming = app.clone();
+    std::thread::spawn(move || resuming.resume.run(&resuming.engine));
     let workers: Vec<_> = (0..WORKERS)
         .map(|_| {
             let (server, app) = (server.clone(), app.clone());
@@ -259,11 +265,11 @@ fn run(app: &App, command: &str, args: &Map<String, Value>) -> Result<Value, Str
         "interfaces" => to_json(engine.interfaces()),
         "start_scan" => {
             let name: String = arg(args, "interface")?;
-            engine.start(&name, arg::<ScanOptions>(args, "options")?)?;
+            app.resume.start(engine, name, arg(args, "options")?)?;
             Ok(Value::Null)
         }
         "stop_scan" => {
-            engine.stop();
+            app.resume.stop(engine);
             Ok(Value::Null)
         }
         "clear_results" => {
@@ -272,6 +278,18 @@ fn run(app: &App, command: &str, args: &Map<String, Value>) -> Result<Value, Str
         }
         "restore_results" => {
             engine.restore();
+            Ok(Value::Null)
+        }
+        "save_known_good" => {
+            engine.save_known_good()?;
+            Ok(Value::Null)
+        }
+        "forget_known_good" => {
+            engine.forget_known_good()?;
+            Ok(Value::Null)
+        }
+        "restore_known_good" => {
+            engine.restore_known_good()?;
             Ok(Value::Null)
         }
         "save_stream" => {
@@ -491,8 +509,10 @@ mod tests {
 
     #[test]
     fn runs_commands() {
+        let file = std::env::temp_dir().join(format!("avascan-web-{}.json", std::process::id()));
         let app = App {
             engine: Engine::new(),
+            resume: Resume::new(file),
             tools: Tools::default(),
             previews: Previews::default(),
         };
@@ -501,6 +521,8 @@ mod tests {
         let update = run(&app, "tools", &args(json!({ "since": 0 }))).unwrap();
         assert!(update["running"].is_array() && update["log"].is_array());
         assert!(run(&app, "restore_results", &Map::new()).is_ok());
+        assert!(run(&app, "save_known_good", &Map::new()).is_err());
+        assert!(run(&app, "restore_known_good", &Map::new()).is_ok());
         let address = "rtsp://10.0.0.5/cam1";
         let check = args(json!({ "check": { "kind": "rtsp-client", "port": 0, "host": address } }));
         assert!(run(&app, "save_stream", &check).is_ok());

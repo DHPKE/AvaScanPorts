@@ -18,6 +18,15 @@ Syslog, SNMP traps, Modbus, OPC UA), a DHCP server and a packet analyzer.
 the service or program that has each one. A server that cannot start because its
 port is taken names the one that has it.
 
+**Changes** compares the network with a state you saved as known good, and lists
+the devices that are new, missing or changed (address, MAC address, name, open
+ports). A missing device also shows under Issues.
+
+Networks are remembered over a restart, by subnet: the devices found in the last
+30 days and the known good state, in `/var/lib/avascan/networks.json`. A scan
+that was running continues by itself after a restart; its interface and options,
+with the SNMP community, are in `scan.json` there, readable by the service only.
+
 ## Watching streams
 
 Double-click a stream to open its check with the address filled in. **Preview**,

@@ -5,6 +5,7 @@ use crate::analyzer::Analyzer;
 use crate::diagnostics::{self, Watch};
 use crate::ingest;
 use crate::limits::{Capped, CappedSet};
+use crate::memory::Memory;
 use crate::names::NameSource;
 use crate::protocols::media::{self, Standard};
 use crate::protocols::{live, ptp::Version, vendor};
@@ -70,6 +71,8 @@ pub struct State {
     pub protocols: BTreeMap<&'static str, ProtocolStat>,
     pub events: VecDeque<Event>,
     pub issues: BTreeMap<(&'static str, String), Issue>,
+    /// How the network differs from its known good state.
+    pub changes: BTreeMap<Ipv4Addr, Change>,
     pub watch: Watch,
     pub capture_status: String,
     /// True while packet capture feeds UDP protocol data (listeners then stay passive).
@@ -157,7 +160,12 @@ impl State {
         let Some(host) = self.hosts.get_mut(&ip) else {
             return;
         };
-        let previous = host.mac.replace(mac);
+        let mut previous = host.mac.replace(mac);
+        // What an earlier scan saw here can be another device; that is no conflict.
+        if host.remembered.take().is_some() && previous != Some(mac) {
+            host.names.forget_earlier();
+            previous = None;
+        }
         self.watch.address_seen(ip, previous, mac);
     }
 
@@ -470,6 +478,7 @@ pub struct Inventory {
     pub analyzer: Analyzer,
     /// Kept apart from the results, which can be cleared.
     pub saved_streams: SavedStreams,
+    pub memory: Memory,
 }
 
 impl Inventory {
@@ -482,6 +491,13 @@ impl Inventory {
     /// Convenience wrapper for logging from workers.
     pub fn log(&self, level: &'static str, message: impl Into<String>) {
         self.lock().log(level, message);
+    }
+
+    /// Writes down what is remembered of the networks scanned.
+    pub fn write_memory(&self) {
+        if let Err(problem) = self.memory.write() {
+            self.log("Warning", problem);
+        }
     }
 
     /// Renders every table for the user interface.
@@ -505,6 +521,7 @@ impl Inventory {
         let connections = s.connections.iter();
         let mut tables = vec![
             Table::new("issues", "Issues", s.issues.iter(), now),
+            Table::new("changes", "Changes", s.changes.iter(), now),
             Table::new("hosts", "Devices", s.hosts.iter(), now),
             Table::new("services", "Services & Ports", s.services.iter(), now),
             Table::new("ndi", "NDI", video("NDI"), now),
@@ -682,7 +699,11 @@ mod tests {
     #[test]
     fn rows_keep_their_key_while_cells_change() {
         let inventory = Inventory::default();
-        let key = |inventory: &Inventory| inventory.tables()[1].rows[0].key.clone();
+        let key = |inventory: &Inventory| {
+            let tables = inventory.tables();
+            let hosts = tables.iter().find(|t| t.id == "hosts").unwrap();
+            hosts.rows[0].key.clone()
+        };
         inventory.lock().host(OLD, "ARP");
         let before = key(&inventory);
         inventory.lock().host_mac(OLD, MAC, "ARP");
