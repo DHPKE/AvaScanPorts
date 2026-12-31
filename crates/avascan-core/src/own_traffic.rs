@@ -43,8 +43,42 @@ pub fn connect(ip: Ipv4Addr, port: u16, timeout: Duration) -> io::Result<TcpStre
     let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
     socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0).into())?;
     note(&TCP, (&socket).into());
+    #[cfg(windows)]
+    report_refusals_at_once(&socket);
     socket.connect_timeout(&SocketAddrV4::new(ip, port).into(), timeout)?;
     Ok(socket.into())
+}
+
+/// Windows asks a device that refuses a connection again and again, and reports the
+/// refusal only after two seconds, when a probe has long given up. This turns
+/// the repeats off; where that fails, the socket connects as usual.
+#[cfg(windows)]
+fn report_refusals_at_once(socket: &Socket) {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{
+        WSAIoctl, SIO_TCP_INITIAL_RTO, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS,
+        TCP_INITIAL_RTO_PARAMETERS,
+    };
+    let parameters = TCP_INITIAL_RTO_PARAMETERS {
+        Rtt: u16::MAX, // Leave the round trip time as it is.
+        MaxSynRetransmissions: TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS as u8,
+    };
+    let mut returned = 0;
+    // SAFETY: the socket is open, the input points to `parameters` with its
+    // size, there is no output buffer, and the call is not overlapped.
+    unsafe {
+        WSAIoctl(
+            socket.as_raw_socket() as _,
+            SIO_TCP_INITIAL_RTO,
+            (&raw const parameters).cast(),
+            size_of_val(&parameters) as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+            None,
+        );
+    }
 }
 
 /// Whether a packet is a question the scan of the computer at `own` asked, or an answer to one.
@@ -126,7 +160,8 @@ mod tests {
         let local = stream.local_addr().unwrap().port();
         assert!(TCP[usize::from(local)].load(Ordering::Relaxed) > now());
         drop(listener);
-        let refused = connect(Ipv4Addr::LOCALHOST, port, Duration::from_secs(1)).unwrap_err();
+        // As short as the scan waits: a refusal must not take longer.
+        let refused = connect(Ipv4Addr::LOCALHOST, port, Duration::from_millis(400)).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::ConnectionRefused);
     }
 }
