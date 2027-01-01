@@ -75,9 +75,12 @@ fn ask(ip: Ipv4Addr) -> Option<vmix::Vmix> {
 /// same program on a computer with two addresses. Two computers can share a
 /// preset, but not their name.
 fn is_second_address(state: &State, ip: Ipv4Addr, twin: Ipv4Addr) -> bool {
-    let name = |ip| Some(state.hosts.get(&ip)?.names.best()?.to_lowercase());
+    let same_computer = || {
+        let (host, other) = (state.hosts.get(&ip)?, state.hosts.get(&twin)?);
+        Some(host.names.same_device(&other.names))
+    };
     let is_listed = state.stream_senders.keys().any(|(of, _)| *of == twin);
-    twin < ip && is_listed && name(ip).is_some() && name(ip) == name(twin)
+    twin < ip && is_listed && same_computer().unwrap_or(false)
 }
 
 fn record(state: &mut State, ip: Ipv4Addr, vmix: &vmix::Vmix) {
@@ -85,7 +88,7 @@ fn record(state: &mut State, ip: Ipv4Addr, vmix: &vmix::Vmix) {
     for output in vmix.outputs.iter().filter(|o| o.srt).take(MAX_OUTPUTS) {
         let key = (ip, output.number);
         if !state.stream_senders.admits(&key) {
-            break;
+            continue; // others can be listed already
         }
         let name = format!("vMix Output {}", output.number);
         let also = [(output.ndi, "also NDI"), (output.omt, "also OMT")];
@@ -142,6 +145,37 @@ mod tests {
     }
 
     #[test]
+    fn keeps_listed_outputs_when_the_table_is_full() {
+        let mut state = State::default();
+        let sender = StreamSender {
+            protocol: live::SRT,
+            ip: ONE,
+            name: String::new(),
+            details: String::new(),
+            last_seen: Instant::now(),
+        };
+        state.stream_senders.insert((ONE, 2), sender.clone());
+        for number in 1..limits::MAX_RECORDS as u32 {
+            state.stream_senders.insert((TWO, number), sender.clone());
+        }
+        let output = |number| vmix::Output {
+            number,
+            source: String::new(),
+            srt: true,
+            ndi: false,
+            omt: false,
+        };
+        let vmix = vmix::Vmix {
+            product: String::new(),
+            inputs: Vec::new(),
+            outputs: vec![output(1), output(2)],
+        };
+        record(&mut state, ONE, &vmix);
+        assert!(!state.stream_senders.contains_key(&(ONE, 1)));
+        assert!(state.stream_senders.contains_key(&(ONE, 2)));
+    }
+
+    #[test]
     fn knows_a_computer_with_two_addresses_by_its_name() {
         let mut state = State::default();
         let sender = StreamSender {
@@ -153,6 +187,11 @@ mod tests {
         };
         state.stream_senders.insert((ONE, 1), sender);
         assert!(!is_second_address(&state, TWO, ONE), "without names");
+        for ip in [ONE, TWO] {
+            state.name_host(ip, NameSource::WebPage, "vMix Web Controller");
+            state.name_host(ip, NameSource::Upnp, "Z8 Workstation");
+        }
+        assert!(!is_second_address(&state, TWO, ONE), "a title and a model");
         state.name_host(ONE, NameSource::Mdns, "VMIX-PC");
         state.name_host(TWO, NameSource::Mdns, "VMIX-BACKUP");
         assert!(!is_second_address(&state, TWO, ONE), "a backup");

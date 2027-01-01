@@ -195,16 +195,15 @@ fn guess(ctx: &Ctx, servers: &[Server], silent: &Silent) {
     let needs_name = servers.iter().any(|(protocol, _)| *protocol != live::SRT)
         || servers.iter().any(|(_, at)| ports::takes_srt_in(*at.ip()));
     for (tried, server) in servers.iter().enumerate() {
-        let is_srt = server.0 == live::SRT;
+        let may_try = |server: &Server, path: &str| {
+            server.0 != live::SRT
+                || !(needs_name && path.is_empty()) && lock(silent).may_call(server.1, path, true)
+        };
         let mut paths = USUAL_PATHS.iter();
-        let path = paths.find(|path| {
-            let may_try = !is_srt
-                || !(needs_name && path.is_empty() || !lock(silent).may_call(server.1, path, true));
-            may_try && try_path(ctx, *server, path, silent)
-        });
+        let path = paths.find(|path| may_try(server, path) && try_path(ctx, *server, path, silent));
         if let Some(path) = path {
             for server in &servers[tried + 1..] {
-                if server.0 != live::SRT || !path.is_empty() {
+                if may_try(server, path) {
                     try_path(ctx, *server, path, silent);
                 }
             }
