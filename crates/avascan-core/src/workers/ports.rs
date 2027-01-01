@@ -5,7 +5,7 @@ use super::{sdvoe, Ctx};
 use crate::limits::{self, Capped};
 use crate::names::NameSource;
 use crate::own_traffic;
-use crate::protocols::{certificate, live, ntp, rtmp, srt};
+use crate::protocols::{certificate, live, ntp, omt, rtmp, srt, vmix};
 use crate::records::Service;
 use crate::tls;
 use crate::util::unescape;
@@ -36,7 +36,9 @@ pub const PORTS: &[(u16, &str)] = &[
     (crate::pjlink::PORT, "PJLink"),
     (5343, "Stream Deck Dock"),
     (5900, "VNC"),
+    (5959, "NDI Discovery Server"),
     (5960, "NDI"),
+    (omt::DISCOVERY_PORT, "OMT Discovery Server"),
     (6970, sdvoe::API),
     (6980, sdvoe::API),
     (8000, "HTTP"),
@@ -45,9 +47,15 @@ pub const PORTS: &[(u16, &str)] = &[
     (8554, "RTSP"),
     (MEDIAMTX_HLS, "HTTP"),
     (MEDIAMTX_WEBRTC, "HTTP"),
-    (8890, "SRT"),
+    (vmix::PORT, "HTTP"),
+    (SRT, "SRT"),
+    (4200, "SRT"),
+    (9000, "SRT"),
+    (9710, "SRT"),
+    (9998, "SRT"),
+    (10000, "SRT"),
     (9090, "HTTP"),
-    (10080, "SRT"),
+    (SRS_SRT, "SRT"),
     (10055, "Bose ControlSpace"),
     (41794, "Crestron CIP"),
     (49280, "Yamaha RCP"),
@@ -61,6 +69,11 @@ pub const APPLE_MOBILE: u16 = 62078;
 /// Where the MediaMTX server offers streams to players and browsers.
 const MEDIAMTX_HLS: u16 = 8888;
 const MEDIAMTX_WEBRTC: u16 = 8889;
+
+/// The usual port of SRT servers.
+pub const SRT: u16 = 8890;
+/// Another one, that of SRS.
+pub const SRS_SRT: u16 = 10080;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(400);
 const READ_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -222,6 +235,19 @@ fn probe_srt(ip: Ipv4Addr, port: u16) -> Option<Answer> {
             streams: vec![live::SRT],
             ..Default::default()
         })
+    })
+}
+
+/// Whether the host is a Polytron Webstreamer that takes in SRT streams. It
+/// waits on the ports 8890 to 8899, except those its channels use otherwise. A
+/// caller without a stream ID counts as a sender there and would take its place.
+pub fn takes_srt_in(ip: Ipv4Addr) -> bool {
+    std::thread::scope(|scope| {
+        let ports = SRT + 1..=SRT + 9;
+        let probes: Vec<_> = ports
+            .map(|port| scope.spawn(move || probe_srt(ip, port).is_some()))
+            .collect();
+        probes.into_iter().any(|p| p.join().unwrap_or(false))
     })
 }
 

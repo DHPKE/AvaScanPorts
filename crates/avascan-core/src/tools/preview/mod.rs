@@ -10,6 +10,7 @@ pub(super) mod mp4;
 pub(super) mod ndi;
 mod remux;
 
+pub use ndi::Finder as NdiFinder;
 pub(super) use remux::{Problem, Remuxer};
 
 use super::{lock, stream, Ctx, Shared, ToolConfig};

@@ -25,6 +25,10 @@ const MAX_EVENTS: usize = 500;
 const MOVE_QUIET: Duration = Duration::from_secs(10);
 /// How long a live stream may be silent before it counts as over.
 const STREAM_GONE: Duration = Duration::from_secs(60);
+/// How long a sender may not tell of its outputs before they count as gone.
+const SENDER_GONE: Duration = Duration::from_secs(60);
+/// The same for an SRT caller, which tries again every few seconds.
+const CALLER_GONE: Duration = Duration::from_secs(15);
 /// The same for ST 2110 and IPMX streams, whose announcements can be minutes apart.
 const MEDIA_STREAM_GONE: Duration = Duration::from_secs(900);
 
@@ -47,6 +51,10 @@ pub struct State {
     pub media_streams: BTreeMap<(Ipv4Addr, u16), MediaStream>,
     pub sdvoe: BTreeMap<String, SdvoeDevice>,
     pub live_streams: BTreeMap<live::Ends, LiveStream>,
+    /// Outputs that send streams, by the sender's address and their number.
+    pub stream_senders: BTreeMap<(Ipv4Addr, u32), StreamSender>,
+    /// SRT callers nobody answers, by their address and the one they call.
+    pub srt_callers: BTreeMap<(Ipv4Addr, SocketAddrV4), SrtCaller>,
     /// Streams found on servers, by protocol, server and address.
     pub found_streams: BTreeMap<(&'static str, SocketAddrV4, String), FoundStream>,
     /// The separate UDP flows that carry the media of some live streams.
@@ -194,6 +202,8 @@ impl State {
         self.media_streams.retain(|_, s| s.source != Some(old));
         self.live_streams
             .retain(|(server, client), _| *server.ip() != old && *client.ip() != old);
+        self.stream_senders.retain(|(ip, _), _| *ip != old);
+        self.srt_callers.retain(|(ip, _), _| *ip != old);
         self.trackers.retain(|(server, _), _| *server != old);
         self.projectors.remove(&old);
         self.link_peers.retain(|_, p| p.ip != old);
@@ -213,6 +223,26 @@ impl State {
         self.ptp.values_mut().for_each(|d| follow(&mut d.ip));
         self.vendors.values_mut().for_each(|d| follow(&mut d.ip));
         self.sdvoe.values_mut().for_each(|d| follow(&mut d.ip));
+    }
+
+    /// Lists an NDI or OMT source, which may be known in another way already.
+    pub fn list_video(&mut self, key: String, source: VideoSource) {
+        let is_same = |v: &VideoSource| {
+            v.protocol == source.protocol
+                && v.name.eq_ignore_ascii_case(&source.name)
+                && v.machine.eq_ignore_ascii_case(&source.machine)
+        };
+        let is_known = self.video.contains_key(&key) || self.video.values().any(is_same);
+        if !is_known {
+            let VideoSource {
+                protocol,
+                name,
+                machine,
+                ..
+            } = &source;
+            self.log("Info", format!("{protocol} source \"{name}\" on {machine}"));
+        }
+        self.video.insert(key, source);
     }
 
     /// Appends a line to the activity log.
@@ -245,6 +275,10 @@ impl State {
         }
         self.live_streams
             .retain(|_, stream| stream.last_seen.elapsed() < STREAM_GONE);
+        self.stream_senders
+            .retain(|_, sender| sender.last_seen.elapsed() < SENDER_GONE);
+        self.srt_callers
+            .retain(|_, caller| caller.last_seen.elapsed() < CALLER_GONE);
         self.live_media
             .retain(|_, ends| self.live_streams.contains_key(ends));
         let total = self
@@ -455,6 +489,12 @@ impl State {
 
         let mut table = Table::new(id, title, listed, now);
         table.rows.extend(Table::new(id, title, found, now).rows);
+        let senders = self.stream_senders.iter();
+        let senders = senders.filter(|(_, sender)| has(sender.protocol));
+        table.rows.extend(Table::new(id, title, senders, now).rows);
+        let callers = self.srt_callers.iter();
+        let callers = callers.filter(|(_, caller)| has(live::SRT) && caller.is_waiting());
+        table.rows.extend(Table::new(id, title, callers, now).rows);
         table.rows.extend(Table::new(id, title, servers, now).rows);
         table.rows.extend(Table::new(id, title, traffic, now).rows);
         table
@@ -512,7 +552,18 @@ impl Inventory {
         let stream_tables = live::PROTOCOLS
             .iter()
             .map(|&(id, title, protocol)| s.stream_table(id, title, &saved, |of| of == protocol));
-        let video = |protocol| s.video.iter().filter(move |(_, v)| v.protocol == protocol);
+        let video = |protocol| {
+            // A source can be known in several ways. The latest that tells its address counts.
+            let mut sources: BTreeMap<_, &VideoSource> = BTreeMap::new();
+            for source in s.video.values().filter(|v| v.protocol == protocol) {
+                let listed = sources.entry(source.full_name()).or_insert(source);
+                let rank = |s: &VideoSource| (s.ip.is_some(), s.last_seen);
+                if rank(source) > rank(listed) {
+                    *listed = source;
+                }
+            }
+            sources.into_iter()
+        };
         let media = |standard| {
             let streams = s.media_streams.iter();
             streams.filter(move |(_, stream)| stream.standard == standard)
@@ -825,6 +876,60 @@ mod tests {
         s.tick(1.0);
         assert_eq!(s.hosts[&OLD].names.describe(), "dev (DHCP)");
         assert_eq!(s.services[&(OLD, 80)].device, "dev");
+    }
+
+    #[test]
+    fn lists_a_source_known_in_several_ways_once() {
+        let inventory = Inventory::default();
+        let source = |ip| VideoSource {
+            protocol: "OMT",
+            name: "Cam".into(),
+            machine: "studio".into(),
+            ip,
+            port: 6400,
+            last_seen: Instant::now(),
+        };
+        let rows = || {
+            let tables = inventory.tables();
+            let table = tables.iter().find(|t| t.id == "stream-omt").unwrap();
+            let rows = table.rows.iter();
+            rows.map(|r| (r.key.clone(), r.cells[2].clone()))
+                .collect::<Vec<_>>()
+        };
+        let list = |key: &str, ip| inventory.lock().list_video(key.into(), source(ip));
+        list("omt-server/10.0.0.1/studio (cam)", None);
+        let first = rows();
+        assert_eq!(first.len(), 1);
+        list(
+            "studio (Cam)._omt._tcp.local.",
+            Some(Ipv4Addr::new(10, 0, 0, 7)),
+        );
+        let both = rows();
+        assert_eq!(both.len(), 1);
+        assert_eq!(both[0].1, "10.0.0.7", "the one with an address");
+        assert_eq!(both[0].0, first[0].0, "the row stays selected");
+    }
+
+    #[test]
+    fn forgets_senders_that_tell_nothing_any_more() {
+        let mut state = State::default();
+        let ip = Ipv4Addr::new(10, 0, 0, 1);
+        let now = Instant::now();
+        let Some(long_ago) = now.checked_sub(SENDER_GONE) else {
+            return; // the computer has just started
+        };
+        for (number, last_seen) in [(1, now), (2, long_ago)] {
+            let sender = StreamSender {
+                protocol: live::SRT,
+                ip,
+                name: String::new(),
+                details: String::new(),
+                last_seen,
+            };
+            state.stream_senders.insert((ip, number), sender);
+        }
+        state.tick(1.0);
+        assert_eq!(state.stream_senders.keys().collect::<Vec<_>>(), [&(ip, 1)]);
     }
 
     #[test]

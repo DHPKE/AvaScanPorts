@@ -10,7 +10,9 @@ use crate::records::FoundStream;
 use crate::tools::stream::{self, Sample};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use url::Url;
 
@@ -19,6 +21,11 @@ const ROUND_INTERVAL: Duration = Duration::from_secs(3);
 /// How long the result of a search counts. Every search plays the streams for
 /// a moment, so it is not repeated often.
 const SEARCH_AGAIN: Duration = Duration::from_secs(300);
+/// How long a silent SRT address is left alone.
+const SILENT_AGAIN: Duration = Duration::from_secs(1800);
+/// The ports of SRT servers with streams to fetch. On others a receiver is as
+/// likely, so those are listed but never called.
+const SRT_SERVERS: &[u16] = &[ports::SRT, ports::SRS_SRT];
 /// Most streams of one server that are tried.
 const MAX_PATHS: usize = 16;
 const MAX_PATH: usize = 128;
@@ -41,6 +48,41 @@ const USUAL_PATHS: &[&str] = &[
 const SEARCH_ORDER: &[&str] = &[live::HLS, live::RTSP, live::WEBRTC, live::SRT, live::RTMP];
 
 type Server = (&'static str, SocketAddrV4);
+/// What is known of the SRT listeners from calling them.
+type Silent = Mutex<Listeners>;
+
+#[derive(Default)]
+struct Listeners {
+    /// Those that sent a stream, so they are no receivers.
+    sources: BTreeSet<SocketAddrV4>,
+    /// Addresses that took the call but sent nothing, and when. Behind them can
+    /// be a receiver that waits for its sender, and takes one caller at a time.
+    silent: BTreeMap<(SocketAddrV4, String), Instant>,
+}
+
+impl Listeners {
+    /// Whether the stream at `path` may be called. A listener that only ever
+    /// was silent is left alone, and for good where the path is a `guess`.
+    fn may_call(&self, at: SocketAddrV4, path: &str, guess: bool) -> bool {
+        let is_source = self.sources.contains(&at);
+        !self.silent.iter().any(|((of, silent), since)| {
+            let is_recent = since.elapsed() < SILENT_AGAIN;
+            *of == at
+                && if is_source {
+                    silent == path && is_recent
+                } else {
+                    guess || is_recent
+                }
+        })
+    }
+
+    fn was_silent(&mut self, at: SocketAddrV4, path: &str) {
+        let key = (at, path.to_string());
+        if self.silent.admits(&key) {
+            self.silent.insert(key, Instant::now());
+        }
+    }
+}
 
 /// What is known about the streams of a host.
 #[derive(Default)]
@@ -58,6 +100,7 @@ impl Clues {
 
 pub fn run(ctx: Ctx) {
     let mut searched: BTreeMap<Ipv4Addr, (Clues, Instant)> = BTreeMap::new();
+    let silent = Silent::default();
     loop {
         let mut due = clues(&ctx);
         due.retain(|ip, clues| {
@@ -68,8 +111,8 @@ pub fn run(ctx: Ctx) {
         for batch in due.chunks(PARALLEL) {
             std::thread::scope(|scope| {
                 for (ip, clues) in batch {
-                    let ctx = &ctx;
-                    scope.spawn(move || search(ctx, *ip, clues));
+                    let (ctx, silent) = (&ctx, &silent);
+                    scope.spawn(move || search(ctx, *ip, clues, silent));
                 }
             });
         }
@@ -90,6 +133,9 @@ fn clues(ctx: &Ctx) -> BTreeMap<Ipv4Addr, Clues> {
     for service in state.services.values() {
         let server = SocketAddrV4::new(service.ip, service.port);
         for protocol in &service.streams {
+            if !may_call(protocol, service.port) {
+                continue;
+            }
             let clues = hosts.entry(service.ip).or_default();
             clues.servers.insert((protocol, server));
         }
@@ -110,8 +156,12 @@ fn clues(ctx: &Ctx) -> BTreeMap<Ipv4Addr, Clues> {
     hosts
 }
 
+fn may_call(protocol: &str, port: u16) -> bool {
+    protocol != live::SRT || SRT_SERVERS.contains(&port)
+}
+
 /// Tries the likely streams of all servers of a host.
-fn search(ctx: &Ctx, ip: Ipv4Addr, clues: &Clues) {
+fn search(ctx: &Ctx, ip: Ipv4Addr, clues: &Clues, silent: &Silent) {
     let started = Instant::now();
     let mut servers: Vec<Server> = clues.servers.iter().copied().collect();
     servers.sort_by_key(|(protocol, _)| SEARCH_ORDER.iter().position(|p| p == protocol));
@@ -129,36 +179,67 @@ fn search(ctx: &Ctx, ip: Ipv4Addr, clues: &Clues) {
     let mut plays = false;
     for path in paths.iter().take(MAX_PATHS) {
         for server in &servers {
-            plays |= try_path(ctx, *server, path);
+            plays |= try_path(ctx, *server, path, silent);
         }
     }
     if !plays {
-        guess(ctx, &servers);
+        guess(ctx, &servers, silent);
     }
     finish(ctx, ip, &servers, started);
 }
 
 /// Tries usual paths with one server after the other until something plays,
 /// and that path with the rest.
-fn guess(ctx: &Ctx, servers: &[Server]) {
+fn guess(ctx: &Ctx, servers: &[Server], silent: &Silent) {
+    // A server with other protocols too tells its streams apart by their names.
+    let needs_name = servers.iter().any(|(protocol, _)| *protocol != live::SRT)
+        || servers.iter().any(|(_, at)| ports::takes_srt_in(*at.ip()));
     for (tried, server) in servers.iter().enumerate() {
-        let path = USUAL_PATHS.iter().find(|path| try_path(ctx, *server, path));
+        let is_srt = server.0 == live::SRT;
+        let mut paths = USUAL_PATHS.iter();
+        let path = paths.find(|path| {
+            let may_try = !is_srt
+                || !(needs_name && path.is_empty() || !lock(silent).may_call(server.1, path, true));
+            may_try && try_path(ctx, *server, path, silent)
+        });
         if let Some(path) = path {
             for server in &servers[tried + 1..] {
-                try_path(ctx, *server, path);
+                if server.0 != live::SRT || !path.is_empty() {
+                    try_path(ctx, *server, path, silent);
+                }
             }
             return;
         }
     }
 }
 
+fn lock(silent: &Silent) -> MutexGuard<'_, Listeners> {
+    silent.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Lists the stream at `path` if the server has it.
-fn try_path(ctx: &Ctx, server: Server, path: &str) -> bool {
+fn try_path(ctx: &Ctx, server: Server, path: &str, silent: &Silent) -> bool {
+    let (protocol, at) = server;
+    let is_srt = protocol == live::SRT;
+    if is_srt && !lock(silent).may_call(at, path, false) {
+        return false;
+    }
     addresses(server, path).into_iter().any(|address| {
-        let sample = ctx.running().then(|| stream::look(server.0, &address));
-        let Some(Ok(sample)) = sample else {
+        if !ctx.running() {
             return false;
+        }
+        let sample = match stream::look(protocol, &address) {
+            Ok(sample) => sample,
+            Err(e) => {
+                if is_srt && e.kind() == ErrorKind::TimedOut {
+                    lock(silent).was_silent(at, path);
+                }
+                return false;
+            }
         };
+        if is_srt {
+            lock(silent).sources.insert_capped(at);
+        }
         list(ctx, server, address, sample);
         true
     })
@@ -311,6 +392,32 @@ mod tests {
             let server = (protocol, SocketAddrV4::new(IP, port));
             let addresses = addresses(server, "live/encoder");
             assert!(addresses.contains(&address.into()), "{addresses:?}");
+        }
+    }
+
+    #[test]
+    fn leaves_srt_receivers_alone() {
+        assert!(may_call(live::SRT, 8890) && may_call(live::RTSP, 9000));
+        for (port, name) in ports::PORTS {
+            let is_server = [8890, 10080].contains(port);
+            assert_eq!(may_call(name, *port), *name != live::SRT || is_server);
+        }
+        let mut known = Listeners::default();
+        let at = SocketAddrV4::new(IP, 8890);
+        assert!(known.may_call(at, "live/b", true));
+        known.was_silent(at, "live/b");
+        assert!(!known.may_call(at, "live/a", true), "maybe a receiver");
+        assert!(!known.may_call(at, "live/a", false));
+        assert!(known.may_call(SocketAddrV4::new(IP, 10080), "live/b", true));
+        // One that sent a stream before keeps its others, and gets another chance.
+        known.sources.insert(at);
+        assert!(known.may_call(at, "live/a", true));
+        assert!(!known.may_call(at, "live/b", true));
+        if let Some(long_ago) = Instant::now().checked_sub(SILENT_AGAIN) {
+            known.silent.insert((at, "live/b".into()), long_ago);
+            assert!(known.may_call(at, "live/b", true));
+            known.sources.clear();
+            assert!(!known.may_call(at, "", true), "a receiver is called once");
         }
     }
 

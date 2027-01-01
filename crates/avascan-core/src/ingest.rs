@@ -8,7 +8,7 @@ use crate::protocols::frame::Ipv4;
 use crate::protocols::media::{self, Standard};
 use crate::protocols::{
     ableton_link, artnet, avdecc, clx, dhcp, ipmx, live, lldp, psn, ptp, qsys, sacn, sap, sdvoe,
-    vendor,
+    srt, vendor,
 };
 use crate::records::*;
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -508,6 +508,37 @@ pub fn live_stream(state: &mut State, ip: &Ipv4, len: usize) {
     }
 }
 
+/// Notes SRT callers that knock again and again. Those that get an answer go on
+/// with the second step instead.
+pub fn srt_caller(state: &mut State, src: SocketAddrV4, dst: SocketAddrV4, datagram: &[u8]) {
+    let (caller, listener) = (*src.ip(), *dst.ip());
+    match srt::parse(datagram) {
+        Some(srt::Packet::Handshake(h)) if h.kind == srt::INDUCTION && !h.answer => {
+            let key = (caller, dst);
+            let own_check = (live::SRT, listener, caller);
+            if state.own_checks.contains(&own_check) || !state.srt_callers.admits(&key) {
+                return;
+            }
+            let record = state.srt_callers.entry(key).or_insert(SrtCaller {
+                ip: caller,
+                target: dst,
+                calls: 0,
+                last_seen: Instant::now(),
+            });
+            record.last_seen = Instant::now();
+            record.calls = record.calls.saturating_add(1);
+            if record.calls == SrtCaller::INSISTS {
+                let message = format!("SRT caller {caller} gets no answer from {dst}");
+                state.log("Info", message);
+            }
+        }
+        Some(srt::Packet::Handshake(h)) if h.kind == srt::CONCLUSION && !h.answer => {
+            state.srt_callers.remove(&(caller, dst));
+        }
+        _ => {}
+    }
+}
+
 fn record_live_stream(state: &mut State, ends: live::Ends, sighting: live::Sighting) {
     let known = state.live_streams.contains_key(&ends);
     if !known && !sighting.reveals_stream() || !state.live_streams.admits(&ends) {
@@ -770,6 +801,36 @@ mod tests {
         let mut state = State::default();
         udp(&mut state, SRC, clx::PORT, &clx::tests::deck_packet());
         assert_eq!(state.clx_decks[&(SRC, 2)].deck.bpm, Some(128.0));
+    }
+
+    #[test]
+    fn lists_srt_callers_nobody_answers() {
+        let target = SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 9), 8891);
+        let mut state = State::default();
+        let caller = srt::Caller {
+            socket: 7,
+            sequence: 1,
+            latency: 120,
+            stream_id: String::new(),
+        };
+        let call = |state: &mut State, port, packet: &[u8]| {
+            srt_caller(state, SocketAddrV4::new(SRC, port), target, packet);
+            let waiting = state.srt_callers.values().filter(|c| c.is_waiting());
+            waiting.count()
+        };
+        // A scanner knocks a few times, a sender goes on, from a new port each time.
+        for knock in 1..SrtCaller::INSISTS {
+            let port = 5000 + knock as u16 / 4;
+            assert_eq!(call(&mut state, port, &caller.induction()), 0);
+        }
+        assert_eq!(call(&mut state, 5001, &caller.induction()), 1);
+        // The second step shows that somebody answered.
+        let answer = srt::Listener::new(1, &srt::Handshake::default()).induction(9);
+        let Some(srt::Packet::Handshake(answer)) = srt::parse(&answer) else {
+            panic!("no handshake");
+        };
+        let conclusion = caller.conclusion(&answer).unwrap();
+        assert_eq!(call(&mut state, 5002, &conclusion), 0);
     }
 
     #[test]

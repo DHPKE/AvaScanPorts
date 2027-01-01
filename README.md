@@ -10,7 +10,9 @@ Art-Net, sACN, PJLink, PosiStageNet, OSCQuery, Ableton Link, LLDP, SNMP, VLANs,
 multicast, ...) and live streams (RTSP, RTMP, HLS, SRT, WebRTC, MPEG-TS), each
 with a stream check and a test image to send. Scans list the streaming servers
 they find with their streams, and check the streams you save, which are kept in
-`/var/lib/avascan/streams.json`. It also has test servers and
+`/var/lib/avascan/streams.json`. They also list the SRT outputs of every vMix
+(asked over its web interface on TCP 8088), SRT callers that get no answer, and
+the sources OMT discovery servers know. It also has test servers and
 clients (TCP, UDP, WebSocket, MQTT, HTTP, PJLink, iPerf3, TFTP, NTP, OSC,
 Syslog, SNMP traps, Modbus, OPC UA), a DHCP server and a packet analyzer.
 
@@ -119,7 +121,7 @@ server and open `index.html`.
 
 ## Keeping up with AvaScan
 
-`crates/avascan-core` and `ui/` come from AvaScan (commit `eef8367`). To take
+`crates/avascan-core` and `ui/` come from AvaScan (commit `7c9f427`). To take
 newer AvaScan changes, copy those two folders over again and keep the two
 port-specific changes in `ui/`: the file `web.js` and the backend choice at
 the top of `app.js`.

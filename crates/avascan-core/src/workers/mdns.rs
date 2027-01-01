@@ -298,10 +298,7 @@ fn on_video(
     if !state.video.admits(&service.fullname) {
         return;
     }
-    if !state.video.contains_key(&service.fullname) {
-        state.log("Info", format!("{protocol} source \"{name}\" on {machine}"));
-    }
-    state.video.insert(
+    state.list_video(
         service.fullname.clone(),
         VideoSource {
             protocol,
@@ -315,7 +312,7 @@ fn on_video(
 }
 
 /// NDI and OMT instances are named "MACHINE (Source name)".
-fn parse_video_name(instance: &str) -> (String, String) {
+pub fn parse_video_name(instance: &str) -> (String, String) {
     match instance.split_once(" (") {
         Some((machine, rest)) => (
             machine.to_string(),

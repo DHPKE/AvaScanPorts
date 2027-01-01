@@ -1,8 +1,11 @@
 //! Open Media Transport (OMT 1.0): frames of video, audio and XML commands over
 //! TCP, with all numbers in little-endian order.
 
-use crate::util::unescape;
+use crate::util::{unescape, xml_text};
+use std::net::{IpAddr, Ipv4Addr};
 
+/// Where a discovery server waits, for networks without multicast.
+pub const DISCOVERY_PORT: u16 = 6399;
 /// The first port sources listen on; each further one takes the next.
 pub const PORT: u16 = 6400;
 pub const HEADER: usize = 16;
@@ -81,6 +84,51 @@ fn metadata(xml: &str) -> Vec<u8> {
     frame.extend(xml.as_bytes());
     frame.push(0);
     frame
+}
+
+/// Asks a discovery server for everything it knows and hears from now on.
+pub fn ask_discovery() -> Vec<u8> {
+    text("<OMTSubscribe Metadata=\"true\" />")
+}
+
+/// An XML text without a final NUL, as programs and discovery servers exchange them.
+pub fn text(xml: &str) -> Vec<u8> {
+    let mut frame = vec![VERSION, METADATA];
+    frame.extend([0; 10]);
+    frame.extend((xml.len() as u32).to_le_bytes());
+    frame.extend(xml.as_bytes());
+    frame
+}
+
+/// What a discovery server says about a source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Announcement {
+    /// Such as `STUDIO-PC (Camera 1)`.
+    pub name: String,
+    pub port: u16,
+    pub ip: Option<Ipv4Addr>,
+    pub is_removed: bool,
+}
+
+pub fn announcement(xml: &str) -> Option<Announcement> {
+    let (_, xml) = xml.split_once("<OMTAddress")?;
+    let addresses = xml.split("<IPAddress>").skip(1);
+    let mut addresses = addresses.filter_map(|rest| {
+        let address: IpAddr = rest.split('<').next()?.trim().parse().ok()?;
+        match address {
+            IpAddr::V4(ip) => Some(ip),
+            IpAddr::V6(ip) => ip.to_ipv4_mapped(),
+        }
+    });
+    Some(Announcement {
+        name: xml_text(xml, "Name").filter(|name| !name.is_empty())?,
+        port: xml_text(xml, "Port")?
+            .parse()
+            .ok()
+            .filter(|port| *port > 0)?,
+        ip: addresses.next(),
+        is_removed: xml_text(xml, "Removed").is_some_and(|v| v.eq_ignore_ascii_case("true")),
+    })
 }
 
 /// The product that sends, if `xml` introduces it.

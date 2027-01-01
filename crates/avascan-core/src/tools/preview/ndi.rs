@@ -1,5 +1,5 @@
-//! Shows NDI® sources with NDI's own library, which is loaded when a preview
-//! opens and has to be installed: its licence keeps it out of AvaScan.
+//! Finds and shows NDI® sources with NDI's own library, which is loaded when it
+//! is needed and has to be installed: its licence keeps it out of AvaScan.
 //! NDI® is a registered trademark of Vizrt NDI AB, <https://ndi.video>.
 
 use super::Screen;
@@ -7,8 +7,9 @@ use crate::tools::stream::{failed, Address};
 use crate::tools::{Ctx, Runner};
 use jpeg_encoder::{ColorType, Encoder};
 use libloading::{Library, Symbol};
-use std::ffi::{c_char, c_int, c_void, CString};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::io;
+use std::net::SocketAddrV4;
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::{Arc, OnceLock};
@@ -104,6 +105,9 @@ struct Ndi {
     capture: Symbol<'static, Capture>,
     free: Symbol<'static, Free>,
     connections: Symbol<'static, Connections>,
+    create_finder: Symbol<'static, CreateFinder>,
+    destroy_finder: Symbol<'static, Destroy>,
+    list_sources: Symbol<'static, ListSources>,
 }
 
 /// The library, which stays loaded once it was found.
@@ -149,6 +153,9 @@ unsafe fn load(file: &PathBuf) -> Result<Ndi, Box<dyn std::error::Error>> {
         capture: library.get(b"NDIlib_recv_capture_v2")?,
         free: library.get(b"NDIlib_recv_free_video_v2")?,
         connections: library.get(b"NDIlib_recv_get_no_connections")?,
+        create_finder: library.get(b"NDIlib_find_create_v2")?,
+        destroy_finder: library.get(b"NDIlib_find_destroy")?,
+        list_sources: library.get(b"NDIlib_find_get_current_sources")?,
     })
 }
 
@@ -210,6 +217,67 @@ impl Drop for Receiver {
     fn drop(&mut self) {
         // SAFETY: nothing uses the instance after this.
         unsafe { (self.ndi.destroy)(self.instance) }
+    }
+}
+
+#[repr(C)]
+struct Search {
+    show_local_sources: bool,
+    groups: *const c_char,
+    extra_ips: *const c_char,
+}
+
+type CreateFinder = unsafe extern "C" fn(*const Search) -> *mut c_void;
+type ListSources = unsafe extern "C" fn(*mut c_void, *mut u32) -> *const Source;
+
+/// Looks for sources all the time, the way every NDI program does.
+pub struct Finder {
+    ndi: &'static Ndi,
+    instance: *mut c_void,
+}
+
+impl Finder {
+    /// `None` without the library.
+    pub fn new() -> Option<Self> {
+        let ndi = library().ok()?;
+        let search = Search {
+            show_local_sources: true,
+            groups: ptr::null(),
+            extra_ips: ptr::null(),
+        };
+        // SAFETY: the library copies the settings; null means its own defaults.
+        let instance = unsafe { (ndi.create_finder)(&search) };
+        (!instance.is_null()).then_some(Self { ndi, instance })
+    }
+
+    /// The names of the sources known now, with their addresses.
+    pub fn sources(&self) -> Vec<(String, Option<SocketAddrV4>)> {
+        let mut count = 0;
+        // SAFETY: the instance is valid until `drop`.
+        let list = unsafe { (self.ndi.list_sources)(self.instance, &mut count) };
+        if list.is_null() {
+            return Vec::new();
+        }
+        // SAFETY: the library gives this many sources, which stay until the next
+        // call for this instance or until it ends. Both need `self`.
+        let list = unsafe { std::slice::from_raw_parts(list, count as usize) };
+        let text = |text: *const c_char| {
+            // SAFETY: texts of the library end with a NUL, or are null.
+            (!text.is_null()).then(|| unsafe { CStr::from_ptr(text) }.to_string_lossy())
+        };
+        list.iter()
+            .filter_map(|source| {
+                let address = text(source.address).and_then(|a| a.parse().ok());
+                Some((text(source.name)?.into_owned(), address))
+            })
+            .collect()
+    }
+}
+
+impl Drop for Finder {
+    fn drop(&mut self) {
+        // SAFETY: nothing uses the instance after this.
+        unsafe { (self.ndi.destroy_finder)(self.instance) }
     }
 }
 
@@ -285,4 +353,19 @@ fn play(source: &str, ctx: &Ctx, screen: &Screen) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_sources_where_the_library_is_installed() {
+        let Some(finder) = Finder::new() else { return };
+        std::thread::sleep(Duration::from_secs(3));
+        for (name, address) in finder.sources() {
+            println!("{name} at {address:?}");
+            assert!(name.contains('('), "{name}");
+        }
+    }
 }
