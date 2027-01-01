@@ -105,6 +105,19 @@ impl Names {
         self.0.values().next().map(String::as_str)
     }
 
+    /// Whether both have a name in common that the device itself goes by.
+    /// Titles of web pages and models can be the same on several devices.
+    pub fn same_device(&self, other: &Names) -> bool {
+        let own = |names: &Names| -> Vec<String> {
+            let names = names.0.iter();
+            let names = names
+                .filter(|(source, _)| !source.is_shared() && **source != NameSource::EarlierScan);
+            names.map(|(_, name)| name.to_lowercase()).collect()
+        };
+        let known = own(other);
+        own(self).iter().any(|name| known.contains(name))
+    }
+
     /// Every distinct name with its sources, e.g. `stagebox (mDNS, Dante)`.
     pub fn describe(&self) -> String {
         let mut distinct: Vec<(&str, Vec<&str>)> = Vec::new();
