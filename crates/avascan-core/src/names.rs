@@ -68,6 +68,22 @@ impl NameSource {
         }
     }
 
+    /// Whether this is the name of the computer itself. The others can be a
+    /// model or a title, which several devices share.
+    fn is_hostname(self) -> bool {
+        matches!(
+            self,
+            Self::ThisComputer
+                | Self::Lldp
+                | Self::Dns
+                | Self::Snmp
+                | Self::Mdns
+                | Self::NetBios
+                | Self::Llmnr
+                | Self::Dhcp
+        )
+    }
+
     /// Whether one device can use several of these names at once. The first
     /// one then stays, so the name shown does not keep changing.
     fn is_shared(self) -> bool {
@@ -105,13 +121,11 @@ impl Names {
         self.0.values().next().map(String::as_str)
     }
 
-    /// Whether both have a name in common that the device itself goes by.
-    /// Titles of web pages and models can be the same on several devices.
+    /// Whether both have a computer name in common.
     pub fn same_device(&self, other: &Names) -> bool {
         let own = |names: &Names| -> Vec<String> {
             let names = names.0.iter();
-            let names = names
-                .filter(|(source, _)| !source.is_shared() && **source != NameSource::EarlierScan);
+            let names = names.filter(|(source, _)| source.is_hostname());
             names.map(|(_, name)| name.to_lowercase()).collect()
         };
         let known = own(other);

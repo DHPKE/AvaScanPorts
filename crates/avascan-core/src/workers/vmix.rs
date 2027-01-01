@@ -189,8 +189,9 @@ mod tests {
         assert!(!is_second_address(&state, TWO, ONE), "without names");
         for ip in [ONE, TWO] {
             state.name_host(ip, NameSource::WebPage, "vMix Web Controller");
+            state.name_host(ip, NameSource::Upnp, "Z8 Workstation");
         }
-        assert!(!is_second_address(&state, TWO, ONE), "a title");
+        assert!(!is_second_address(&state, TWO, ONE), "a title and a model");
         state.name_host(ONE, NameSource::Mdns, "VMIX-PC");
         state.name_host(TWO, NameSource::Mdns, "VMIX-BACKUP");
         assert!(!is_second_address(&state, TWO, ONE), "a backup");
