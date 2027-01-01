@@ -513,6 +513,9 @@ button, input, select { font: inherit; color: inherit; }
 .label { font-weight: 500; }
 .text-field { width: 140px; height: 26px; padding: 0 8px; border: 0; border-radius: 6px; background: var(--fill); color: var(--label); }
 .text-field[aria-invalid="true"] { box-shadow: inset 0 0 0 1.5px var(--red-text); }
+.update-buttons { display: flex; flex-direction: column; flex: none; gap: 8px; }
+.link-text { padding: 0; border: 0; background: none; color: var(--blue-text); font-size: 11px; }
+.update-hint { margin-left: auto; flex: none; }
 .field-error { grid-column: 2; margin-top: -6px; color: var(--red-text); font-size: 12px; }
 .field-error:empty { display: none; }
 .sheet-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
