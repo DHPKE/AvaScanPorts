@@ -262,6 +262,13 @@ pub struct VideoSource {
     pub last_seen: Instant,
 }
 
+impl VideoSource {
+    /// The machine and the source, by which programs tell sources apart.
+    pub fn full_name(&self) -> (String, String) {
+        (self.machine.to_lowercase(), self.name.to_lowercase())
+    }
+}
+
 impl Row for VideoSource {
     const COLUMNS: &'static [&'static str] =
         &["Source", "Machine", "IP Address", "Port", "Last Seen"];
@@ -315,6 +322,68 @@ impl Row for LiveStream {
             self.address.clone(),
             self.details.clone(),
             bitrate(self.meter.bits_per_sec),
+            ago(now - self.last_seen),
+        ]
+    }
+}
+
+/// An output that sends a stream, as the sender itself tells. Where it sends
+/// to is not known.
+#[derive(Debug, Clone)]
+pub struct StreamSender {
+    pub protocol: &'static str,
+    pub ip: Ipv4Addr,
+    pub name: String,
+    pub details: String,
+    pub last_seen: Instant,
+}
+
+impl Row for StreamSender {
+    const COLUMNS: &'static [&'static str] = STREAM_COLUMNS;
+    fn cells(&self, now: Instant) -> Vec<String> {
+        vec![
+            self.protocol.to_string(),
+            "Sender".into(),
+            self.ip.to_string(),
+            String::new(),
+            self.name.clone(),
+            self.details.clone(),
+            String::new(),
+            ago(now - self.last_seen),
+        ]
+    }
+}
+
+/// An SRT caller that gets no answer.
+#[derive(Debug, Clone)]
+pub struct SrtCaller {
+    pub ip: Ipv4Addr,
+    pub target: SocketAddrV4,
+    pub calls: u32,
+    pub last_seen: Instant,
+}
+
+impl SrtCaller {
+    /// Calls after which it insists. Another AvaScan knocks up to four times,
+    /// a caller four times a second until it is answered.
+    pub const INSISTS: u32 = 8;
+
+    pub fn is_waiting(&self) -> bool {
+        self.calls >= Self::INSISTS
+    }
+}
+
+impl Row for SrtCaller {
+    const COLUMNS: &'static [&'static str] = STREAM_COLUMNS;
+    fn cells(&self, now: Instant) -> Vec<String> {
+        vec![
+            crate::protocols::live::SRT.to_string(),
+            "Calling".into(),
+            self.target.to_string(),
+            self.ip.to_string(),
+            String::new(),
+            "Nobody answers this caller".into(),
+            String::new(),
             ago(now - self.last_seen),
         ]
     }

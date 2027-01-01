@@ -122,6 +122,9 @@ impl Order {
     }
 }
 
+/// A listener that closes sooner does not have the stream, later it got none itself.
+const PATIENCE: Duration = Duration::from_secs(2);
+
 struct Link<'a, 'b> {
     socket: UdpSocket,
     monitor: &'a mut Monitor<'b>,
@@ -189,6 +192,11 @@ impl Link<'_, '_> {
                     }
                 }
                 Some((Packet::Shutdown, _)) => {
+                    if sequence.next.is_none() && last_media.elapsed() > PATIENCE {
+                        // By its kind the search tells a listener that waits for a sender.
+                        let problem = "The listener closed the connection, which had no media";
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, problem));
+                    }
                     return Err(failed("The listener closed the connection"));
                 }
                 _ => {}
@@ -206,7 +214,8 @@ impl Link<'_, '_> {
             }
             if last_media.elapsed() > TIMEOUT {
                 self.socket.send(&srt::shutdown(peer))?;
-                return Err(failed("Connected, but no media for 10 s"));
+                let problem = "Connected, but no media for 10 s";
+                return Err(io::Error::new(io::ErrorKind::TimedOut, problem));
             }
         }
         self.socket.send(&srt::shutdown(peer)).map(|_| ())

@@ -35,3 +35,4 @@ pub mod stp;
 pub mod stun;
 pub mod tls;
 pub mod vendor;
+pub mod vmix;

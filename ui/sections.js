@@ -94,14 +94,15 @@ export const keywordsOf = ({ id }) => `${KEYWORDS[id] ?? ""} ${isProtocol(id) ? 
 
 /** What the empty pages of streams say about finding them. */
 export const STREAMS_HINT =
-  "A scan lists the streaming servers it finds with their streams, the streams you saved, and those that pass this computer. Double-click a stream to check and preview it. A server whose streams have unusual names is listed without them: open its check and complete the address.";
+  "A scan lists the streaming servers it finds with their streams, the streams you saved, and those that pass this computer. Double-click a stream to check and preview it. A server whose streams have unusual names is listed without them: open its check and complete the address. SRT also lists the outputs of every vMix that send, and senders that call in vain.";
 const MEDIA_STREAMS_HINT =
   "A scan lists the streams that senders describe over NMOS or announce over SAP, and those whose traffic passes this computer.";
 /** What other empty pages say about it, where a scan finds less than one might expect. */
 export const HINTS = {
-  "stream-omt": "Lists the Open Media Transport sources that announce themselves on this network during a scan.",
+  "stream-omt": "Lists the Open Media Transport sources that announce themselves on this network or at an OMT discovery server during a scan.",
   st2110: MEDIA_STREAMS_HINT,
   ipmx: MEDIA_STREAMS_HINT,
+  ndi: "Lists the NDI sources that announce themselves on this network during a scan. Where AvaScan runs on a computer with NDI's own library, it also lists those of the Discovery Servers set in NDI Access Manager.",
   sdvoe: "A scan lists the encoders and decoders that announce themselves on this network, and those a BlueRiver control server knows.",
 };
 
@@ -116,6 +117,7 @@ export function streamOf(table, row) {
   }
   if (table.id !== "live-streams" && !isProtocol(table.id)) return null;
   const [protocol, status, server, address] = ["Protocol", "Status", "Server Address", "Stream"].map((c) => cell(table, row, c));
+  if (["Sender", "Calling"].includes(status)) return null; // these send to others, nobody can fetch from them
   const start = status === "Server" ? `${SCHEMES[protocol]}://${server}` : ""; // the user adds which stream
   return { kind: `${protocol.toLowerCase()}-client`, protocol, address: address || start, saved: SAVED_STATUS.includes(status) };
 }

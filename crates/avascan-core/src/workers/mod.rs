@@ -7,7 +7,9 @@ pub mod hosts;
 pub mod listeners;
 pub mod mdns;
 pub mod names;
+pub mod ndi;
 pub mod nmos;
+pub mod omt_discovery;
 pub mod oscquery;
 pub mod pjlink;
 pub mod ports;
@@ -16,6 +18,7 @@ pub mod saved_streams;
 pub mod sdvoe;
 pub mod snmp;
 pub mod stream_search;
+pub mod vmix;
 
 use crate::inventory::Inventory;
 use crate::net::NetInterface;
@@ -101,6 +104,9 @@ pub fn start_all(ctx: &Ctx) -> Vec<JoinHandle<()>> {
         handles.push(ctx.spawn("nmos-senders", nmos::watch_senders));
         handles.push(ctx.spawn("streams", saved_streams::run));
         handles.push(ctx.spawn("stream-search", stream_search::run));
+        handles.push(ctx.spawn("vmix", vmix::run));
+        handles.push(ctx.spawn("omt-discovery", omt_discovery::run));
+        handles.push(ctx.spawn("ndi", ndi::run));
     }
     handles.into_iter().flatten().collect()
 }

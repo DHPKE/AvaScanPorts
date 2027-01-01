@@ -183,6 +183,10 @@ pub fn dissect(state: &mut State, iface: &NetInterface, len: usize, data: &[u8])
         }
         let destination = SocketAddrV4::new(ip.dst, udp.dst_port);
         ingest::ipmx_report(state, ip.src, destination, udp.payload);
+        if !is_probe {
+            let source = SocketAddrV4::new(ip.src, udp.src_port);
+            ingest::srt_caller(state, source, destination, udp.payload);
+        }
     }
     ingest::live_stream(state, &ip, frame.len);
 }
