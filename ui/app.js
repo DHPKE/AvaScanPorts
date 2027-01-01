@@ -10,6 +10,7 @@ import { initAnalyzer, openAnalyzer, closeAnalyzer, pollAnalyzer, renderAnalyzer
 import { initDhcp, showDhcpPage, updateDhcp } from "./dhcp.js";
 import { initPlayer, openPreview } from "./player.js";
 import { initApps, loadApps, openLink } from "./apps.js";
+import { initUpdate } from "./update.js";
 
 const POLL_MS = 1000;
 const TOAST_MS = 5000;
@@ -662,6 +663,14 @@ function openSettings() {
 }
 $("settings").addEventListener("click", openSettings);
 
+/** What stops when AvaScan restarts, or nothing. */
+function runningWork() {
+  if (state.snapshot?.scanning) return "A scan is running";
+  if (state.snapshot?.dhcp) return "The DHCP server is running";
+  if (Object.keys(TOOLS).some(isRunning)) return "A test server or client is running";
+  return "";
+}
+
 // ---------- Keyboard ----------
 
 function focusSearch() {
@@ -792,5 +801,6 @@ initAnalyzer({
     render();
   },
 });
+initUpdate({ invoke, busy: runningWork, openSettings });
 initDhcp({ invoke, attempt, refresh, snapshot: () => state.snapshot, interfaces: () => state.interfaces });
 poll();

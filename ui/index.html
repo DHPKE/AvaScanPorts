@@ -25,6 +25,7 @@
       <footer class="sidebar-footer">
         <span id="capture-dot" class="dot"></span>
         <span id="capture-status" class="footnote">Packet capture idle</span>
+        <button id="update-hint" class="link-text update-hint" hidden>Update available</button>
       </footer>
     </aside>
 
@@ -122,6 +123,27 @@
           <div class="footnote">Opens remote screens.</div>
         </div>
         <select class="text-field app-choice" data-app-role="vnc" aria-label="VNC viewer"></select>
+      </div>
+      <div id="update" hidden>
+        <div class="form-row">
+          <div>
+            <div class="label">Update</div>
+            <div id="update-version" class="footnote"></div>
+            <div id="update-state" class="footnote" role="status"></div>
+            <button type="button" id="update-notes" class="link-text" hidden>What is new</button>
+          </div>
+          <div class="update-buttons">
+            <button type="button" id="update-check" class="button">Check for updates</button>
+            <button type="button" id="update-install" class="button primary" hidden></button>
+          </div>
+        </div>
+        <div id="update-auto-row" class="form-row">
+          <div>
+            <div class="label">Check for updates at start</div>
+            <div class="footnote">At most once a day, asks GitHub for a newer version. Nothing is installed by itself.</div>
+          </div>
+          <label class="switch"><input id="update-auto" type="checkbox" role="switch" aria-label="Check for updates at start"><span></span></label>
+        </div>
       </div>
       <div class="sheet-buttons">
         <button value="close" class="button primary">Done</button>
